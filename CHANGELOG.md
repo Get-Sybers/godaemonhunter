@@ -6,6 +6,21 @@ All notable changes are documented here, following
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-22
+
+### Fixed
+- A crafted binary property list of a few hundred bytes no longer hangs `golaunchd`, `gomachost` and
+  `gomacusers`: [`gopinfo`](https://github.com/Get-Sybers/gopinfo) goes from v0.3.0 to **v0.5.1**,
+  whose decoder bounds what shared arrays and dicts unfold to, and reports such a file as an error.
+
+### Changed
+- Dependencies: `github.com/klauspost/compress` v1.20.3 to v1.20.5 and `github.com/pierrec/lz4/v4`
+  v4.1.33 to v4.1.34.
+- CI releases a new version by itself: once every check has passed on `main`, a version at the top of
+  this file that has no tag yet gets its tag and its GitHub release (`scripts/release.sh`).
+
+## [0.4.1] - 2026-10-20
+
 ### Changed
 - **Flat Layer-2 lane output — one record file per (sub-tool, evidence asset).**
   Every Layer-2 record run — the hunt sweep (disk images and UAC collections),
@@ -25,6 +40,13 @@ All notable changes are documented here, following
   flattened — those per-item/per-table files are preserved verbatim. gopinfo is
   unchanged: it writes its per-item tree into a private temp dir the engine then
   merges (`flatten.go`, `assetid.go`).
+
+## [0.4.0] - 2026-10-19
+
+### Added
+- `gofsevents`: the macOS `fseventsd` log parser, in the `file` stream.
+
+### Changed
 - **Evidence-asset identity on every record.** Bumped the shared
   [`gopinfo`](https://github.com/Get-Sybers/gopinfo) runtime to **v0.3.0**,
   which widens the record `Origin` with the frozen gopinfo↔gomount
@@ -51,9 +73,8 @@ All notable changes are documented here, following
   manifest's metadata default rather than re-hashing the image a second time.
 
 ### Fixed
-- A crafted binary property list of a few hundred bytes no longer hangs `golaunchd`, `gomachost` and
-  `gomacusers`: [`gopinfo`](https://github.com/Get-Sybers/gopinfo) goes from v0.3.0 to **v0.5.1**,
-  whose decoder bounds what shared arrays and dicts unfold to, and reports such a file as an error.
+- `goauditd` decodes hex by field and quoting instead of guessing from the value, keeps numeric
+  fields verbatim, and drops the trailer that enriched records carry.
 
 ## [0.3.0] - 2026-10-14
 
@@ -120,7 +141,10 @@ this and the earlier tags.
 
 ## [0.1.0] - 2026-09-28
 
-[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.1.0...v0.2.0
