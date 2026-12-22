@@ -50,6 +50,11 @@ All notable changes are documented here, following
   pull — the Mac System-volume second pass inherits the digest as the
   manifest's metadata default rather than re-hashing the image a second time.
 
+### Fixed
+- A crafted binary property list of a few hundred bytes no longer hangs `golaunchd`, `gomachost` and
+  `gomacusers`: [`gopinfo`](https://github.com/Get-Sybers/gopinfo) goes from v0.3.0 to **v0.5.1**,
+  whose decoder bounds what shared arrays and dicts unfold to, and reports such a file as an error.
+
 ## [0.3.0] - 2026-10-14
 
 ### Added

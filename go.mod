@@ -3,7 +3,7 @@ module github.com/Get-Sybers/godaemonhunter
 go 1.27.1
 
 require (
-	github.com/Get-Sybers/gopinfo v0.3.0
+	github.com/Get-Sybers/gopinfo v0.5.1
 	github.com/klauspost/compress v1.20.5
 	github.com/pierrec/lz4/v4 v4.1.34
 	github.com/ulikunitz/xz v0.5.17
