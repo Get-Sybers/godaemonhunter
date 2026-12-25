@@ -32,7 +32,7 @@ onto every record as `Origin`/`Snapshot`/`Residue`.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOSHELL_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOSHELL_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOSHELL_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -48,7 +48,7 @@ file; one `shell_history` record per command.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — work done, or already up-to-date and not forced |
 | 1 | nothing produced — no inputs found, or every item failed |
 | 2 | config error — bad variable, missing input, unwritable output |

@@ -1,3 +1,4 @@
+---
 # godaemonhunter/contract.yml — the single source of truth for how DX_DFIR drives this tool.
 tool: godaemonhunter
 image: get-sybers/godaemonhunter:latest
@@ -27,51 +28,209 @@ description: >
 # invocation (or `hunt`) is every stream; stream words scope the Layer-2
 # daemon parsers; Layer 1 is never scoped — it is the knowledge store.
 # Model words nothing here feeds yet (registry, thread, …) are rejected.
-streams: [authentication, user_session, process, service, flow, file, module]
+streams:
+  - authentication
+  - user_session
+  - process
+  - service
+  - flow
+  - file
+  - module
 
-subtools: [hunt, gohost, gousers, gonetwork, gomachost, gomacusers, gojournal, goauditd, gowtmp, gosyslog, gounit, gocron, goshell, gotrash, goctl, golaunchd, gofsevents]
+subtools:
+  - hunt
+  - gohost
+  - gousers
+  - gonetwork
+  - gomachost
+  - gomacusers
+  - gojournal
+  - goauditd
+  - gowtmp
+  - gosyslog
+  - gounit
+  - gocron
+  - goshell
+  - gotrash
+  - goctl
+  - golaunchd
+  - gofsevents
 
 # The layers, for a driver that runs the parsers one container at a time
 # over a staged host tree (DX_DFIR's loose-host path): layer1 builds the
 # knowledge store and runs first, layer2 runs with it mounted. This is the
 # registry hunt runs — a driver reads it from here rather than carrying a
 # copy; the binary's tests hold the two in step.
-layer1: [gohost, gousers, gonetwork, gomachost, gomacusers]
-layer2: [gojournal, goauditd, gowtmp, gosyslog, gounit, gocron, goshell, gotrash, goctl, golaunchd, gofsevents]
+layer1:
+  - gohost
+  - gousers
+  - gonetwork
+  - gomachost
+  - gomacusers
+layer2:
+  - gojournal
+  - goauditd
+  - gowtmp
+  - gosyslog
+  - gounit
+  - gocron
+  - goshell
+  - gotrash
+  - goctl
+  - golaunchd
+  - gofsevents
 
 # hunt's own block. A parser sub-tool run (`godaemonhunter gowtmp`) reads
 # that tool's canonical <SUBTOOL>_* block instead (GOWTMP_INPUT_DIR,
 # GOWTMP_OUT_DIR, …) — each parser package's README (wtmp/README.md and
 # siblings) documents its block and its record shapes.
 env:
-  GODAEMONHUNTER_INPUT_DIR:     {required: false, default: /input,  desc: 'evidence tree, recursed read-only, shared by every sub-run; the disk images and UAC collections directly under it are hosts hunted ON (IMAGE)'}
-  GODAEMONHUNTER_OUT_DIR:       {required: false, default: /output, desc: 'output root: knowledge/ (Layer 1, per-item store) + one <subtool>/<asset-id>.jsonl per daemon parser (Layer 2, flat)'}
-  GODAEMONHUNTER_KNOWLEDGE_DIR: {required: false, default: "",      desc: 'override the knowledge store location; empty = <OUT_DIR>/knowledge, built by Layer 1 in the same run'}
-  GODAEMONHUNTER_WORK_DIR:      {required: false, default: /work,   desc: 'scratch (writable tmpfs), shared by every sub-run; a disk image''s linux-core / macos-core surface is pulled here while its parsers run, and a gzip''d UAC collection is spooled here while gomount reads it (TMPDIR for the gomount run), so bind a disk-backed dir for large images and collections'}
-  GODAEMONHUNTER_IMAGE:         {required: false, default: "",      desc: 'run ON one disk image or UAC collection: its path relative to INPUT_DIR (E01/Ex01, raw, VMDK, VHDX, VHD, QCOW2, VDI, DMG (.dmg), sparseimage (.sparseimage); or the .tar.gz/.tar/.zip the Unix-like Artifacts Collector writes, whose [root]/ tree gomount reads as the root volume). The baked-in gomount pulls the linux-core and macos-core surfaces (docs/linux §5.4; whichever the OS volume holds — a Mac''s APFS Data volume or HFS+ volume resolves like a Linux root) into WORK_DIR, the layered run goes over that as over a staged root tree, the knowledge store lands per-item at <KNOWLEDGE_DIR>/<image>/ and the Layer-2 records flat at <OUT_DIR>/<subtool>/<asset-id>.jsonl (asset-id = the strongest gomount-manifest id, disk_serial/volume_guid/image_sha256, else the item name; the per-artefact path is each row''s Origin.Path), nothing is exported. Empty = the loose tree itself plus every image directly under it plus every archive there that gomount identify confirms as a collection (a zip or tar of anything else is skipped); a sub-tool run reads <SUBTOOL>_IMAGE and writes <OUT_DIR>/<asset-id>.jsonl'}
-  GODAEMONHUNTER_LIVE:          {required: false, default: "0", type: bool, desc: 'run ON the live host (livecollect): 1/true/yes/on copies the known artefact surface out of LIVE_ROOT into WORK_DIR — only the known trees, never /proc, /sys or other mounts; a per-file read failure is skipped, not fatal — and the layered run goes over that stage, the host folder named for the live host. Mutually exclusive with IMAGE; INPUT_DIR is unused. A sub-tool run reads <SUBTOOL>_LIVE'}
-  GODAEMONHUNTER_LIVE_ROOT:     {required: false, default: /,       desc: 'the live root LIVE collects from; point at a read-only bind-mount of the host filesystem (a live-response container) or a staged root tree. The records'' Origin.Path is the real on-host path regardless of where this points'}
-  GODAEMONHUNTER_LIVE_OS:       {required: false, default: "",      desc: 'the live-collection profile to use; empty = this host''s OS. Supported: linux, darwin (livecollect/profiles.json)'}
-  GODAEMONHUNTER_LIVE_MAX_FILE: {required: false, default: "0",     desc: 'per-file byte cap on the live collection; 0 = no cap. Bind a disk-backed WORK_DIR for a large collection'}
-  GODAEMONHUNTER_FORCE:         {required: false, default: "0", type: bool, desc: '1/true/yes/on reruns items that already have valid output, in every sub-run'}
-  GODAEMONHUNTER_LOG_LEVEL:     {required: false, default: info,    desc: 'error|warn|info|debug, stderr only, applied to every sub-run'}
+  GODAEMONHUNTER_INPUT_DIR:
+    required: false
+    default: /input
+    desc: >-
+      evidence tree, recursed read-only, shared by every sub-run; the disk
+      images and UAC collections directly under it are hosts hunted ON (IMAGE)
+  GODAEMONHUNTER_OUT_DIR:
+    required: false
+    default: /output
+    desc: >-
+      output root: knowledge/ (Layer 1, per-item store) + one
+      <subtool>/<asset-id>.jsonl per daemon parser (Layer 2, flat)
+  GODAEMONHUNTER_KNOWLEDGE_DIR:
+    required: false
+    default: ""
+    desc: >-
+      override the knowledge store location; empty = <OUT_DIR>/knowledge,
+      built by Layer 1 in the same run
+  GODAEMONHUNTER_WORK_DIR:
+    required: false
+    default: /work
+    desc: >-
+      scratch (writable tmpfs), shared by every sub-run; a disk image's
+      linux-core / macos-core surface is pulled here while its parsers run,
+      and a gzip'd UAC collection is spooled here while gomount reads it
+      (TMPDIR for the gomount run), so bind a disk-backed dir for large images
+      and collections
+  GODAEMONHUNTER_IMAGE:
+    required: false
+    default: ""
+    desc: >-
+      run ON one disk image or UAC collection: its path relative to INPUT_DIR
+      (E01/Ex01, raw, VMDK, VHDX, VHD, QCOW2, VDI, DMG (.dmg), sparseimage
+      (.sparseimage); or the .tar.gz/.tar/.zip the Unix-like Artifacts
+      Collector writes, whose [root]/ tree gomount reads as the root volume).
+      The baked-in gomount pulls the linux-core and macos-core surfaces
+      (docs/linux §5.4; whichever the OS volume holds — a Mac's APFS Data
+      volume or HFS+ volume resolves like a Linux root) into WORK_DIR, the
+      layered run goes over that as over a staged root tree, the knowledge
+      store lands per-item at <KNOWLEDGE_DIR>/<image>/ and the Layer-2 records
+      flat at <OUT_DIR>/<subtool>/<asset-id>.jsonl (asset-id = the strongest
+      gomount-manifest id, disk_serial/volume_guid/image_sha256, else the item
+      name; the per-artefact path is each row's Origin.Path), nothing is
+      exported. Empty = the loose tree itself plus every image directly under
+      it plus every archive there that gomount identify confirms as a
+      collection (a zip or tar of anything else is skipped); a sub-tool run
+      reads <SUBTOOL>_IMAGE and writes <OUT_DIR>/<asset-id>.jsonl
+  GODAEMONHUNTER_LIVE:
+    required: false
+    default: "0"
+    type: bool
+    desc: >-
+      run ON the live host (livecollect): 1/true/yes/on copies the known
+      artefact surface out of LIVE_ROOT into WORK_DIR — only the known trees,
+      never /proc, /sys or other mounts; a per-file read failure is skipped,
+      not fatal — and the layered run goes over that stage, the host folder
+      named for the live host. Mutually exclusive with IMAGE; INPUT_DIR is
+      unused. A sub-tool run reads <SUBTOOL>_LIVE
+  GODAEMONHUNTER_LIVE_ROOT:
+    required: false
+    default: /
+    desc: >-
+      the live root LIVE collects from; point at a read-only bind-mount of the
+      host filesystem (a live-response container) or a staged root tree. The
+      records' Origin.Path is the real on-host path regardless of where this
+      points
+  GODAEMONHUNTER_LIVE_OS:
+    required: false
+    default: ""
+    desc: >-
+      the live-collection profile to use; empty = this host's OS. Supported:
+      linux, darwin (livecollect/profiles.json)
+  GODAEMONHUNTER_LIVE_MAX_FILE:
+    required: false
+    default: "0"
+    desc: >-
+      per-file byte cap on the live collection; 0 = no cap. Bind a disk-backed
+      WORK_DIR for a large collection
+  GODAEMONHUNTER_FORCE:
+    required: false
+    default: "0"
+    type: bool
+    desc: >-
+      1/true/yes/on reruns items that already have valid output, in every
+      sub-run
+  GODAEMONHUNTER_LOG_LEVEL:
+    required: false
+    default: info
+    desc: >-
+      error|warn|info|debug, stderr only, applied to every sub-run
 
 # The run's source is exactly one of: the INPUT_DIR tree (a loose staged tree,
 # or the disk image(s) under it via IMAGE) or the live host (LIVE). The input
 # mount is therefore not required for a live run — LIVE_ROOT provides the
 # source, typically a read-only bind-mount of the host filesystem.
 mounts:
-  - {name: input,     path: /input,     mode: ro, env: GODAEMONHUNTER_INPUT_DIR, required: false}
-  - {name: output,    path: /output,    mode: rw, env: GODAEMONHUNTER_OUT_DIR,   required: true}
-  - {name: knowledge, path: /knowledge, mode: rw, env: GODAEMONHUNTER_KNOWLEDGE_DIR, required: false}
-  - {name: work,      path: /work,      mode: rw, env: GODAEMONHUNTER_WORK_DIR,  required: false}
-  - {name: live_root, path: /host,      mode: ro, env: GODAEMONHUNTER_LIVE_ROOT, required: false}
+  - name: input
+    path: /input
+    mode: ro
+    env: GODAEMONHUNTER_INPUT_DIR
+    required: false
+  - name: output
+    path: /output
+    mode: rw
+    env: GODAEMONHUNTER_OUT_DIR
+    required: true
+  - name: knowledge
+    path: /knowledge
+    mode: rw
+    env: GODAEMONHUNTER_KNOWLEDGE_DIR
+    required: false
+  - name: work
+    path: /work
+    mode: rw
+    env: GODAEMONHUNTER_WORK_DIR
+    required: false
+  - name: live_root
+    path: /host
+    mode: ro
+    env: GODAEMONHUNTER_LIVE_ROOT
+    required: false
 
 network: none
-exit_codes: {0: success, 1: nothing_produced, 2: config_error, 3: partial}
+exit_codes:
+  0: success
+  1: nothing_produced
+  2: config_error
+  3: partial
 
 summary_schema:
-  required: [tool, version, pinfo, status, inputs, processed, skipped, failed, records, knowledge_dir, streams, subtools, exit, started, duration_s]
+  required:
+    - tool
+    - version
+    - pinfo
+    - status
+    - inputs
+    - processed
+    - skipped
+    - failed
+    - records
+    - knowledge_dir
+    - streams
+    - subtools
+    - exit
+    - started
+    - duration_s
   note: >
     the layered run prints ONE aggregate line with the stream words it ran
     under `streams` and every sub-tool's own summary embedded under
@@ -79,8 +238,20 @@ summary_schema:
     summary line.
 
 outputs:
-  hunt: "<OUT_DIR>/knowledge/<item>/{gohost,gousers,gonetwork,gomachost,gomacusers}.jsonl (Layer 1, per-item, also the store the rest consume) + <OUT_DIR>/<subtool>/<asset-id>.jsonl per daemon parser (Layer 2, flat — one file per (sub-tool, evidence asset), records enriched per docs/linux decision 14, the per-artefact path in each row's Origin.Path). asset-id is the strongest gomount-manifest id (disk_serial -> volume_guid -> image_sha256), else the item/host name; same-asset acquisitions merge by appending. A csv-format run is not flattened; its per-item files keep their nested layout."
-  subtool: "<OUT_DIR>/<asset-id>.jsonl — one flat file, named as for hunt's Layer 2 (a disk-image run by the manifest asset-id, a loose run by the input/host dir name)."
+  hunt: >-
+    <OUT_DIR>/knowledge/<item>/{gohost,gousers,gonetwork,gomachost,gomacusers}.jsonl
+    (Layer 1, per-item, also the store the rest consume) +
+    <OUT_DIR>/<subtool>/<asset-id>.jsonl per daemon parser (Layer 2, flat —
+    one file per (sub-tool, evidence asset), records enriched per docs/linux
+    decision 14, the per-artefact path in each row's Origin.Path). asset-id is
+    the strongest gomount-manifest id (disk_serial -> volume_guid ->
+    image_sha256), else the item/host name; same-asset acquisitions merge by
+    appending. A csv-format run is not flattened; its per-item files keep
+    their nested layout.
+  subtool: >-
+    <OUT_DIR>/<asset-id>.jsonl — one flat file, named as for hunt's Layer 2
+    (a disk-image run by the manifest asset-id, a loose run by the input/host
+    dir name).
 
 argv_passthrough: >
   `godaemonhunter <subtool>` runs that parser's env-driven batch mode under

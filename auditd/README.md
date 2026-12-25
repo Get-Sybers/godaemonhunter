@@ -35,7 +35,7 @@ is joined onto every record as `Origin`/`Snapshot`/`Residue`.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOAUDITD_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOAUDITD_OUT_DIR` | `/output` | output root, one folder per audit log |
 | `GOAUDITD_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -51,7 +51,7 @@ one `auditd_event` record per coalesced event.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — work done, or already up-to-date and not forced |
 | 1 | nothing produced — no audit logs found, or every item failed |
 | 2 | config error — bad variable, missing input, unwritable output |

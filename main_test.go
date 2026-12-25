@@ -424,11 +424,12 @@ func TestContractLayersMatchRegistry(t *testing.T) {
 		key := "layer" + strconv.Itoa(s.layer)
 		want[key] = append(want[key], s.name)
 	}
-	re := regexp.MustCompile(`(?m)^(layer[12]):\s*\[([^\]]*)\]`)
+	// Each layer is a block list: the key on its own line, then one "  - name" line per parser.
+	re := regexp.MustCompile(`(?m)^(layer[12]):\n((?:  - \S+\n)+)`)
 	got := map[string][]string{}
 	for _, m := range re.FindAllStringSubmatch(contractYML, -1) {
-		for _, n := range strings.Split(m[2], ",") {
-			got[m[1]] = append(got[m[1]], strings.TrimSpace(n))
+		for _, n := range strings.Split(strings.TrimSpace(m[2]), "\n") {
+			got[m[1]] = append(got[m[1]], strings.TrimPrefix(strings.TrimSpace(n), "- "))
 		}
 	}
 	for _, key := range []string{"layer1", "layer2"} {

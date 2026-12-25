@@ -6,14 +6,38 @@ All notable changes are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- **MIT licence.** `LICENSE` (MIT, Copyright (c) 2026 Get-Sybers), the same text as gopinfo's and
+  gomount's. BalrogsGate's lint tier requires the file.
+
+### Changed
+
+- **CI is a caller of BalrogsGate.** `.github/workflows/ci.yml` calls BalrogsGate's reusable
+  workflows at a pinned release: the lint and docs tiers, the Go gate (structure, gofmt, vet, tidy,
+  golangci-lint, build and test on two platforms, a build for `darwin/arm64`, the `go generate`
+  check, govulncheck), the verdict behind `all_green` and the release of a raised version. The
+  release job reads the newest version section of this file, so `scripts/release.sh` is gone. `make
+  conform` stays as the gate on a developer's machine. The configuration the lint and docs tiers
+  read is new under `.github/`.
+
+### Security
+
+- **The `go` directive is 1.27.5.** Go 1.27.1's `encoding/json` carries GO-2026-7038 (excessive
+  memory use while decoding), which `users`, `launchd` and `livecollect` reach. Go 1.27.5 has the
+  fix. The vulnerability job that was here ran on the newest Go whatever `go.mod` named, so it never
+  saw this. BalrogsGate's Go gate checks with the Go that `go.mod` names.
+
 ## [0.4.2] - 2026-12-22
 
 ### Fixed
+
 - A crafted binary property list of a few hundred bytes no longer hangs `golaunchd`, `gomachost` and
   `gomacusers`: [`gopinfo`](https://github.com/Get-Sybers/gopinfo) goes from v0.3.0 to **v0.5.1**,
   whose decoder bounds what shared arrays and dicts unfold to, and reports such a file as an error.
 
 ### Changed
+
 - Dependencies: `github.com/klauspost/compress` v1.20.3 to v1.20.5 and `github.com/pierrec/lz4/v4`
   v4.1.33 to v4.1.34.
 - CI releases a new version by itself: once every check has passed on `main`, a version at the top of
@@ -22,6 +46,7 @@ All notable changes are documented here, following
 ## [0.4.1] - 2026-10-20
 
 ### Changed
+
 - **Flat Layer-2 lane output — one record file per (sub-tool, evidence asset).**
   Every Layer-2 record run — the hunt sweep (disk images and UAC collections),
   the single-sub-tool image/live runs and the plain batch run — now writes
@@ -44,9 +69,11 @@ All notable changes are documented here, following
 ## [0.4.0] - 2026-10-19
 
 ### Added
+
 - `gofsevents`: the macOS `fseventsd` log parser, in the `file` stream.
 
 ### Changed
+
 - **Evidence-asset identity on every record.** Bumped the shared
   [`gopinfo`](https://github.com/Get-Sybers/gopinfo) runtime to **v0.3.0**,
   which widens the record `Origin` with the frozen gopinfo↔gomount
@@ -73,12 +100,14 @@ All notable changes are documented here, following
   manifest's metadata default rather than re-hashing the image a second time.
 
 ### Fixed
+
 - `goauditd` decodes hex by field and quoting instead of guessing from the value, keeps numeric
   fields verbatim, and drops the trailer that enriched records carry.
 
 ## [0.3.0] - 2026-10-14
 
 ### Added
+
 - **UAC collections are hosts.** The archive the Unix-like Artifacts
   Collector ([tclahr/uac](https://github.com/tclahr/uac)) writes —
   `uac-<hostname>-<os>-<timestamp>.tar.gz`, `.tar` or `.zip`, the host's
@@ -128,6 +157,7 @@ All notable changes are documented here, following
   security policy and a pull-request template.
 
 ### Fixed
+
 - The findings the new lint gate surfaced: gofmt and import grouping on five
   files, unchecked best-effort writes made explicit, and two local names that
   shadowed the `real` and `max` builtins renamed.
