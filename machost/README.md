@@ -44,7 +44,7 @@ macos-core` pulled off a disk image.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOMACHOST_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOMACHOST_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOMACHOST_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -60,7 +60,7 @@ is `os_release`, `hostname`, `timezone` or `locale`.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — every item parsed (or was already up-to-date) |
 | 1 | nothing produced — none of the property lists under the input tree |
 | 2 | config error — bad variable, missing input, unwritable output |
@@ -78,6 +78,6 @@ GOMACHOST_INPUT_DIR=./in GOMACHOST_OUT_DIR=./out godaemonhunter gomachost
 
 ## argv pass-through (debug only)
 
-```
+```text
 godaemonhunter gomachost -f FILE | -d DIR [-q]
 ```

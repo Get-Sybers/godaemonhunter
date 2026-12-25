@@ -40,7 +40,7 @@ is joined onto every record as `Origin`/`Snapshot`/`Residue`.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOHOST_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOHOST_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOHOST_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -65,7 +65,7 @@ knowledge store's `OS` stays `PRETTY_NAME` where os-release is readable.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — work done, or already up-to-date and not forced |
 | 1 | nothing produced — no host-config files found, or every item failed |
 | 2 | config error — bad variable, missing input, unwritable output |

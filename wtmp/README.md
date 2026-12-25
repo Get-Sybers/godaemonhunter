@@ -44,7 +44,7 @@ provenance itself.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOWTMP_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOWTMP_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOWTMP_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -61,7 +61,7 @@ folded to `_`. One record per utmp entry / populated lastlog slot.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — work done, or already up-to-date and not forced |
 | 1 | nothing produced — no utmp-family files found, or every item failed |
 | 2 | config error — bad variable, missing input, unwritable output |

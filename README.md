@@ -5,14 +5,14 @@ Every daemon parser of the Linux matrix (the Linux design, decisions
 static binary, run through the layered one-shot:
 
 1. **Layer 1** runs first — `gohost`, `gousers`, `gonetwork` — and their
-   output *is* the image's knowledge store (identity, naming, layout:
-   uid/gid→name, hostname, machine-id, timezone, mounts).
+    output *is* the image's knowledge store (identity, naming, layout:
+    uid/gid→name, hostname, machine-id, timezone, mounts).
 2. **Layer 2** — `gojournal`, `goauditd`, `gowtmp`, `gosyslog`, `gounit`,
-   `gocron`, `goshell`, `gotrash`, `goctl` — then runs with that store
-   mounted, so every record comes out enriched per decision 14: resolved
-   names **beside** the native values (`UIDName` next to `UID`, never
-   replacing it), the `Host` block stamped, naive syslog timestamps placed
-   in the image's own zone. Correlation and joining stay byakugan's job.
+    `gocron`, `goshell`, `gotrash`, `goctl` — then runs with that store
+    mounted, so every record comes out enriched per decision 14: resolved
+    names **beside** the native values (`UIDName` next to `UID`, never
+    replacing it), the `Host` block stamped, naive syslog timestamps placed
+    in the image's own zone. Correlation and joining stay byakugan's job.
 
 One binary, one run, one structured output tree, one JSON summary line.
 This is the multi-tool self-orchestration shape defined by the get-sybers
@@ -31,17 +31,17 @@ parsers whose records feed that model's maps; **the default — no
 arguments — is every stream**. Layer 1 is never scoped: it is the
 knowledge store.
 
-```
-godaemonhunter                     every stream (the default layered run)
-godaemonhunter <stream>...         scope it to one or more streams
-godaemonhunter <subtool>           one parser's env-driven batch mode, under
-                                   its canonical <SUBTOOL>_* block
-godaemonhunter <subtool> <args>    that parser's argv debug pass-through
+```text
+godaemonhunter                      every stream (the default layered run)
+godaemonhunter <stream>...          scope it to one or more streams
+godaemonhunter <subtool>            one parser's env-driven batch mode, under
+                                    its canonical <SUBTOOL>_* block
+godaemonhunter <subtool> <args>     that parser's argv debug pass-through
 godaemonhunter --version | --print-contract
 ```
 
 | Stream (= byakugan model) | Runs |
-|---|---|
+| --- | --- |
 | `authentication` | gojournal, gosyslog, gowtmp, goauditd |
 | `user_session` | gowtmp, gojournal, gosyslog, goauditd |
 | `process` | goauditd, goshell, gojournal, gosyslog |
@@ -60,7 +60,7 @@ documenting what it parses, its `<SUBTOOL>_*` env block and its record
 shapes:
 
 | Layer 1 — the knowledge builders | |
-|---|---|
+| --- | --- |
 | [`gohost`](host/README.md) | host identity (os-release, hostname, machine-id, timezone, locale) + fstab/crypttab volume mapping |
 | [`gousers`](users/README.md) | passwd/shadow/group, sudoers, SSH access surface |
 | [`gonetwork`](network/README.md) | hosts, resolv, nsswitch, TCP wrappers, interface/connection profiles, firewall state |
@@ -68,7 +68,7 @@ shapes:
 | [`gomacusers`](macusers/README.md) | macOS: the OpenDirectory local node (dslocal users and groups) — the same `account`/`group` rows |
 
 | Layer 2 — the daemon parsers | |
-|---|---|
+| --- | --- |
 | [`gojournal`](journal/README.md) | systemd journal `*.journal` files, typed families |
 | [`goauditd`](auditd/README.md) | audit.log records coalesced into events |
 | [`gowtmp`](wtmp/README.md) | utmp/wtmp/btmp login records + lastlog |
@@ -159,7 +159,7 @@ prefer `--output-format tar` where you can choose.
 ## Env (the layered run)
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GODAEMONHUNTER_INPUT_DIR` | `/input` | evidence tree, recursed read-only, shared by every sub-run |
 | `GODAEMONHUNTER_OUT_DIR` | `/output` | output root: `knowledge/` (Layer 1) + one `<subtool>/` tree per daemon parser |
 | `GODAEMONHUNTER_KNOWLEDGE_DIR` | *(empty)* | override the knowledge store location; empty = `<OUT_DIR>/knowledge`, built by Layer 1 in the same run |
@@ -229,7 +229,7 @@ or adding an OS is a data change.
 The layered run (bare or stream-scoped) writes two trees under
 `GODAEMONHUNTER_OUT_DIR`:
 
-```
+```text
 <OUT_DIR>/knowledge/<item>/{gohost,gousers,gonetwork,gomachost,gomacusers}.jsonl   Layer 1 = the store (per-item)
 <OUT_DIR>/<subtool>/<asset-id>.jsonl                          Layer 2 = records, one flat file per (parser, asset)
 ```
@@ -254,7 +254,7 @@ line and writes as its own README declares.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — every sub-run succeeded (or was already up-to-date) |
 | 1 | nothing produced — no sub-run found anything to parse |
 | 2 | config error — any sub-run hit a bad variable / missing input / unwritable output |

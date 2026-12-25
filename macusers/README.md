@@ -46,7 +46,7 @@ macos-core` pulled off a disk image.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOMACUSERS_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOMACUSERS_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOMACUSERS_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -62,7 +62,7 @@ is `account` or `group`.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — every item parsed (or was already up-to-date) |
 | 1 | nothing produced — no dslocal record under the input tree |
 | 2 | config error — bad variable, missing input, unwritable output |
@@ -80,6 +80,6 @@ GOMACUSERS_INPUT_DIR=./in GOMACUSERS_OUT_DIR=./out godaemonhunter gomacusers
 
 ## argv pass-through (debug only)
 
-```
+```text
 godaemonhunter gomacusers -f FILE | -d DIR [-q]
 ```

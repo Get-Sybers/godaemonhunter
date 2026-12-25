@@ -59,7 +59,7 @@ input root, when present, is joined onto every record.
 ## Env
 
 | Variable | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `GOLAUNCHD_INPUT_DIR` | `/input` | the evidence tree, recursed |
 | `GOLAUNCHD_OUT_DIR` | `/output` | output root, one folder per input file |
 | `GOLAUNCHD_KNOWLEDGE_DIR` | `/knowledge` | the Layer-1 knowledge store (optional ro mount); absent = no enrichment |
@@ -75,7 +75,7 @@ is `launchd_job` or `launchd_override`.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success — every item parsed (or was already up-to-date) |
 | 1 | nothing produced — no launchd plist under the input tree |
 | 2 | config error — bad variable, missing input, unwritable output |
@@ -93,7 +93,7 @@ GOLAUNCHD_INPUT_DIR=./in GOLAUNCHD_OUT_DIR=./out godaemonhunter golaunchd
 
 ## argv pass-through (debug only)
 
-```
+```text
 godaemonhunter golaunchd -f FILE | -d DIR [-q]
 ```
 
