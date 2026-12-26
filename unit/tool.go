@@ -20,7 +20,6 @@
 package unit
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"io"
@@ -33,6 +32,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/discover"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/lines"
 )
 
 // unitRecord is one unit file or drop-in fragment (RecordType
@@ -48,6 +49,7 @@ type unitRecord struct {
 	ExecStartPre    []string `json:"ExecStartPre,omitempty"`
 	ExecStartPost   []string `json:"ExecStartPost,omitempty"`
 	ExecStop        []string `json:"ExecStop,omitempty"`
+	ExecStopPre     []string `json:"ExecStopPre,omitempty"` // a socket's
 	ExecStopPost    []string `json:"ExecStopPost,omitempty"`
 	ExecReload      []string `json:"ExecReload,omitempty"`
 	ExecCondition   []string `json:"ExecCondition,omitempty"`
@@ -58,9 +60,11 @@ type unitRecord struct {
 	EnvironmentFile []string `json:"EnvironmentFile,omitempty"`
 	WorkingDir      string   `json:"WorkingDirectory,omitempty"`
 	OnCalendar      []string `json:"OnCalendar,omitempty"`
+	OnActiveSec     string   `json:"OnActiveSec,omitempty"` // systemd-run --on-active writes this one
 	OnBootSec       string   `json:"OnBootSec,omitempty"`
 	OnStartupSec    string   `json:"OnStartupSec,omitempty"`
 	OnUnitActiveSec string   `json:"OnUnitActiveSec,omitempty"`
+	OnInactiveSec   string   `json:"OnUnitInactiveSec,omitempty"`
 	Persistent      string   `json:"Persistent,omitempty"`
 	Unit_           string   `json:"TimerUnit,omitempty"` // a timer's [Timer] Unit=
 	ListenStream    []string `json:"ListenStream,omitempty"`
@@ -123,27 +127,16 @@ func scope(rel string) string {
 // ---- parsing ---------------------------------------------------------------
 
 // parseUnit parses one unit file into one record. systemd syntax: [Section]
-// headers, Key=Value, '#'/';' comments, trailing-backslash continuations,
-// repeated keys accumulate (an empty Exec*= reset clears the list).
+// headers, Key=Value, '#'/';' comments (inside a continued line too),
+// trailing-backslash continuations, repeated keys accumulate (an empty Exec*=
+// reset clears the list).
 func parseUnit(rd io.Reader, rec *unitRecord, w *record.Writer) (int, error) {
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	section, pending := "", ""
-	sawSection := false
+	sc := lines.Continued(rd, func(line string) bool {
+		return strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";")
+	})
+	section, sawSection := "", false
 	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		if pending != "" {
-			line = pending + " " + strings.TrimSpace(line)
-			pending = ""
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
-			continue
-		}
-		if strings.HasSuffix(trimmed, "\\") {
-			pending = strings.TrimSpace(strings.TrimSuffix(trimmed, "\\"))
-			continue
-		}
+		trimmed := sc.Text()
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			section = strings.ToLower(trimmed[1 : len(trimmed)-1])
 			sawSection = true
@@ -248,20 +241,33 @@ func (r *unitRecord) apply(section, k, v string) {
 		switch lk {
 		case "oncalendar":
 			addOrReset(&r.OnCalendar, v)
+		case "onactivesec":
+			r.OnActiveSec = v
 		case "onbootsec":
 			r.OnBootSec = v
 		case "onstartupsec":
 			r.OnStartupSec = v
 		case "onunitactivesec":
 			r.OnUnitActiveSec = v
+		case "onunitinactivesec":
+			r.OnInactiveSec = v
 		case "persistent":
 			r.Persistent = v
 		case "unit":
 			r.Unit_ = v
 		}
 	case "socket":
-		if lk == "listenstream" {
+		switch lk {
+		case "listenstream":
 			addOrReset(&r.ListenStream, v)
+		case "execstartpre":
+			addOrReset(&r.ExecStartPre, v)
+		case "execstartpost":
+			addOrReset(&r.ExecStartPost, v)
+		case "execstoppre":
+			addOrReset(&r.ExecStopPre, v)
+		case "execstoppost":
+			addOrReset(&r.ExecStopPost, v)
 		}
 	case "install":
 		switch lk {

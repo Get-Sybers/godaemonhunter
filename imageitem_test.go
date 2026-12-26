@@ -28,8 +28,11 @@ func gomountStub(t *testing.T) string {
 	// cannot be read (exit 1 with the reason on stderr); probe-tmpdir.tar
 	// reports the TMPDIR it was handed as its volume source; a disk image
 	// is a plain Linux root. materialise: stage a minimal linux-core
-	// surface and record TMPDIR, the spool dir the hunt hands gomount.
-	// Every call is appended to $GOMOUNT_STUB_LOG when set.
+	// surface and record TMPDIR, the spool dir the hunt hands gomount. The
+	// host is web01, or the one a line "host NAME" of the image names. Of a
+	// damaged-* image gomount cannot read every file, of an unreadable-* one
+	// none: exit 3 for both, and its summary tells them apart. Every call is
+	// appended to $GOMOUNT_STUB_LOG when set.
 	script := `#!/bin/sh
 [ -n "${GOMOUNT_STUB_LOG:-}" ] && echo "$1 $2" >> "$GOMOUNT_STUB_LOG"
 if [ "$1" = identify ]; then
@@ -50,16 +53,26 @@ fi
 out=""
 while [ $# -gt 0 ]; do
   case "$1" in --out) out="$2"; shift ;; esac
+  image="$1"
   shift
 done
 [ -n "$out" ] || exit 2
+partial='{"tool":"gomount","subtool":"materialise","status":"partial","inputs":1,"failed":1,"exit":3'
+case "$image" in */unreadable-*)
+  echo "$partial"',"processed":0,"failures":[{"item":"x","error":"no filesystem found"}]}'; exit 3 ;;
+esac
+host=$(sed -n 's/^host //p' "$image")
+host=${host:-web01}
 mkdir -p "$out/etc" "$out/var/log"
 printf '%s\n' "${TMPDIR:-unset}" > "$out/.spool-dir"
-printf 'web01\n' > "$out/etc/hostname"
+printf '%s\n' "$host" > "$out/etc/hostname"
 printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\n' > "$out/etc/os-release"
 printf 'root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n' > "$out/etc/passwd"
 printf 'root:x:0:\nalice:x:1000:\n' > "$out/etc/group"
-printf 'Jan  1 00:00:01 web01 sshd[100]: Accepted password for alice from 10.0.0.5 port 4000 ssh2\n' > "$out/var/log/auth.log"
+printf 'Jan  1 00:00:01 %s sshd[100]: Accepted password for alice from 10.0.0.5 port 4000 ssh2\n' "$host" > "$out/var/log/auth.log"
+case "$image" in */damaged-*)
+  echo "$partial"',"processed":1,"failures":[{"item":"x","error":"2 file(s) failed to read, copy or walk (see stderr)"}]}'; exit 3 ;;
+esac
 echo '{"tool":"gomount","subtool":"materialise","status":"ok","exit":0}'
 `
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
@@ -105,6 +118,117 @@ func TestHuntRunsOnImage(t *testing.T) {
 		if ss.Subtool != "srv.vmdk" {
 			t.Fatalf("sub-run not attributed to the image: %+v", ss)
 		}
+	}
+}
+
+// hunt runs the tool and returns its summary, whose exit has to be the one it
+// ended with.
+func hunt(t *testing.T, args []string, vars map[string]string) huntSummary {
+	t.Helper()
+	var buf bytes.Buffer
+	code := run(args, env(vars), &buf)
+	var sum huntSummary
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &sum); err != nil {
+		t.Fatalf("summary: %v: %s", err, buf.String())
+	}
+	if code != sum.Exit {
+		t.Fatalf("exit %d, the summary says %d", code, sum.Exit)
+	}
+	return sum
+}
+
+// TestNoImageHidesBehindAnother: images whose names fold to one are hosts of
+// their own, and each is called the same when IMAGE selects it alone, whichever
+// way IMAGE spells its path.
+func TestNoImageHidesBehindAnother(t *testing.T) {
+	stub := gomountStub(t)
+	in, out := t.TempDir(), t.TempDir()
+	hosts := map[string]string{ // by image
+		"a b.E01": "first", "a_b.E01": "second", "c.E01": "third", "uac-x y.tar.gz": "fourth", "uac-x_y.tar.gz": "fifth",
+	}
+	for image, host := range hosts {
+		if err := os.WriteFile(filepath.Join(in, image), []byte("host "+host+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vars := func(in, out, image string) map[string]string {
+		m := map[string]string{"GOMOUNT_BIN": stub}
+		for _, tool := range []string{"GODAEMONHUNTER", "GOSYSLOG", "GOHOST"} {
+			m[tool+"_INPUT_DIR"], m[tool+"_OUT_DIR"], m[tool+"_WORK_DIR"], m[tool+"_IMAGE"] = in, out, t.TempDir(), image
+		}
+		return m
+	}
+	sum := hunt(t, nil, vars(in, out, ""))
+	if sum.Status != "ok" || sum.Skipped != 0 || sum.Failed != 0 || len(sum.Images) != len(hosts) {
+		t.Fatalf("%+v", sum)
+	}
+	names := map[string]string{} // by host
+	for _, name := range sum.Images {
+		rec := readOne(t, filepath.Join(out, "knowledge", name, "etc_hostname"), "gohost.jsonl")
+		names[rec["Hostname"].(string)] = name
+		if line := readOne(t, filepath.Join(out, "gosyslog"), name+".jsonl"); line["Hostname"] != rec["Hostname"] || line["Host"].(map[string]any)["Hostname"] != rec["Hostname"] {
+			t.Errorf("%s is %v, its log says %v", name, rec["Hostname"], line)
+		}
+	}
+	if len(names) != len(hosts) || names["third"] != "c.E01" || !strings.HasPrefix(names["first"], "a_b.E01-") {
+		t.Fatalf("hosts by name: %v", names)
+	}
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(in, link); err != nil {
+		t.Fatal(err)
+	}
+	for image, host := range hosts {
+		for _, spelled := range []string{image, "./" + image, filepath.Join(in, image), filepath.Join(link, image)} {
+			out := t.TempDir()
+			if sum := hunt(t, nil, vars(in, out, spelled)); len(sum.Images) != 1 || sum.Images[0] != names[host] {
+				t.Errorf("IMAGE=%s is called %v, want %s", spelled, sum.Images, names[host])
+			}
+		}
+		out := t.TempDir()
+		if sum := hunt(t, []string{"gosyslog"}, vars(in, out, image)); sum.Exit != 0 || readOne(t, out, names[host]+".jsonl")["Hostname"] != host {
+			t.Errorf("gosyslog on %s: %+v", image, sum)
+		}
+		if sum := hunt(t, []string{"gohost"}, vars(in, out, image)); sum.Exit != 0 || readOne(t, filepath.Join(out, names[host], "etc_hostname"), "gohost.jsonl")["Hostname"] != host {
+			t.Errorf("gohost on %s: %+v", image, sum)
+		}
+	}
+}
+
+// TestIncompleteImage: files gomount cannot read cost themselves and not the
+// image, and the run says that they are missing.
+func TestIncompleteImage(t *testing.T) {
+	in := t.TempDir()
+	for _, image := range []string{"damaged-disk.E01", "unreadable-disk.E01", "whole.E01"} {
+		if err := os.WriteFile(filepath.Join(in, image), []byte("EVF"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vars := map[string]string{"GOMOUNT_BIN": gomountStub(t)}
+	for _, tool := range []string{"GODAEMONHUNTER", "GOSYSLOG"} {
+		vars[tool+"_INPUT_DIR"], vars[tool+"_WORK_DIR"] = in, t.TempDir()
+	}
+	out := t.TempDir()
+	vars["GODAEMONHUNTER_OUT_DIR"] = out
+	sum := hunt(t, nil, vars)
+	if sum.Status != "partial" || sum.Exit != 3 || sum.Failed != 2 || len(sum.Failures) != 2 ||
+		!strings.Contains(sum.Failures[0].Error, "2 file(s) failed") || !strings.Contains(sum.Failures[1].Error, "no filesystem found") {
+		t.Fatalf("%+v", sum)
+	}
+	if strings.Join(sum.Images, " ") != "damaged-disk.E01 whole.E01" {
+		t.Errorf("ran on %v", sum.Images)
+	}
+	for _, name := range sum.Images {
+		readOne(t, filepath.Join(out, "gosyslog"), name+".jsonl")
+	}
+
+	vars["GOSYSLOG_OUT_DIR"], vars["GOSYSLOG_IMAGE"] = t.TempDir(), "damaged-disk.E01"
+	if sum := hunt(t, []string{"gosyslog"}, vars); sum.Status != "partial" || sum.Exit != 3 || sum.Records != 1 || sum.Failed != 1 || len(sum.Failures) != 1 {
+		t.Errorf("gosyslog: %+v", sum)
+	}
+	vars["GOSYSLOG_IMAGE"] = "unreadable-disk.E01"
+	if sum := hunt(t, []string{"gosyslog"}, vars); sum.Status != "config_error" || sum.Exit != 2 {
+		t.Errorf("gosyslog: %+v", sum)
 	}
 }
 
@@ -251,9 +375,9 @@ func TestSpoolDirIsTheWorkDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in, "uac-x.tar.gz"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scratch, err := materialiseImage(env(map[string]string{"GOMOUNT_BIN": stub}), work, filepath.Join(in, "uac-x.tar.gz"), imageSets)
-	if err != nil {
-		t.Fatal(err)
+	scratch, missed, err := materialiseImage(env(map[string]string{"GOMOUNT_BIN": stub}), work, "uac-x.tar.gz", filepath.Join(in, "uac-x.tar.gz"), imageSets)
+	if err != nil || missed != "" {
+		t.Fatal(missed, err)
 	}
 	defer os.RemoveAll(scratch)
 	b, err := os.ReadFile(filepath.Join(scratch, ".spool-dir"))

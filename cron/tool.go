@@ -59,6 +59,7 @@ type cronRecord struct {
 // "system" (crontab / cron.d — a user column), "spool" (user crontabs — no
 // user column, owner = filename), "anacron", "at".
 func family(rel string) (fam, spoolOwner string) {
+	owner := filepath.Base(filepath.ToSlash(rel)) // names of users have upper case too
 	rel = strings.ToLower(filepath.ToSlash(rel))
 	base := filepath.Base(rel)
 	dir := filepath.Dir(rel)
@@ -74,20 +75,20 @@ func family(rel string) (fam, spoolOwner string) {
 		dirBase == "cron.weekly" || dirBase == "cron.monthly":
 		return "runparts", ""
 	case strings.HasSuffix(dir, "var/spool/cron/crontabs") || dirBase == "crontabs" && strings.Contains(dir, "spool"):
-		return "spool", base
+		return "spool", owner
 	case strings.HasSuffix(dir, "var/spool/cron") && base != "atjobs" && base != "atspool":
-		return "spool", base
+		return "spool", owner
 	case strings.Contains(dir, "spool/at") || dirBase == "atjobs":
-		if strings.HasPrefix(base, "a") && len(base) >= 8 {
+		if atJobRe.MatchString(base) {
 			return "at", ""
 		}
 	// macOS: user crontabs under var/at/tabs (owner = filename), at jobs
 	// under var/at/jobs, the periodic run-parts under etc/periodic/<when>
 	// and their configuration
 	case strings.HasSuffix(dir, "var/at/tabs"):
-		return "spool", base
+		return "spool", owner
 	case strings.HasSuffix(dir, "var/at/jobs"):
-		if strings.HasPrefix(base, "a") && len(base) >= 8 {
+		if atJobRe.MatchString(base) {
 			return "at", ""
 		}
 	case (dirBase == "daily" || dirBase == "weekly" || dirBase == "monthly") && filepath.Base(filepath.Dir(dir)) == "periodic":
@@ -97,6 +98,10 @@ func family(rel string) (fam, spoolOwner string) {
 	}
 	return "", ""
 }
+
+// atJobRe is the name of an at job: its queue, a letter (at's own is a, batch's
+// b, a running job's =), then its number and its time in hex.
+var atJobRe = regexp.MustCompile(`^[a-z=][0-9a-f]{7,}$`)
 
 var scheduleRe = regexp.MustCompile(`^(@[a-z]+|(?:[-0-9*/,a-zA-Z]+\s+){4}[-0-9*/,a-zA-Z]+)\s+(.*)$`)
 var envRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$`)
@@ -122,10 +127,9 @@ func parseCrontab(rd io.Reader, withUser bool, spoolOwner string, w *record.Writ
 			rec.Schedule = strings.Join(strings.Fields(m[1]), " ")
 			rest := m[2]
 			if withUser {
-				f := strings.Fields(rest)
-				if len(f) >= 2 {
-					rec.User = f[0]
-					rec.Command = strings.TrimSpace(strings.TrimPrefix(rest, f[0]))
+				// cron ends the user at a blank or a tab, at no other white space
+				if i := strings.IndexAny(rest, " \t"); i > 0 {
+					rec.User, rec.Command = rest[:i], strings.TrimSpace(rest[i:])
 				} else {
 					rec.Command = rest
 				}

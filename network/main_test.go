@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -106,6 +107,30 @@ func TestProfilesAndFirewall(t *testing.T) {
 	recs = parse(t, "netplan", "network:\n  version: 2\n")
 	if recs[0]["RecordType"] != "netplan_config" || !strings.Contains(recs[0]["Config"].(string), "version: 2") {
 		t.Fatalf("netplan: %v", recs[0])
+	}
+}
+
+// TestRepeatedNames: a table or a section with a long name is not repeated
+// whole in everything below it.
+func TestRepeatedNames(t *testing.T) {
+	long := strings.Repeat("n", 100_000)
+	var options strings.Builder
+	for i := range 10_000 {
+		fmt.Fprintf(&options, "k%d=v\n", i)
+	}
+	for family, text := range map[string]string{
+		"iptables": "*" + long + "\n" + options.String(),
+		"networkd": "[" + long + "]\n" + options.String(),
+	} {
+		var buf bytes.Buffer
+		w := record.NewWriter(&buf)
+		if _, err := parseByFamily(strings.NewReader(text), family, w); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		if buf.Len() > 30*len(text) {
+			t.Errorf("%s: %d bytes from a file of %d", family, buf.Len(), len(text))
+		}
 	}
 }
 

@@ -25,7 +25,9 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,7 +112,7 @@ func buildRecord(e *entry, machineID string, ks *knowledge.Store) *journalRecord
 		MonotonicUS: e.monotonic, Truncated: e.truncated,
 	}
 	rec.RecordType = "journal_entry"
-	rec.EventTime = tstamp.UnixMicros(int64(e.realtime))
+	rec.EventTime = tstamp.UnixMicros(int64(min(e.realtime, math.MaxInt64))) // past 2^63 a cast alone would give a time before 1970
 	rec.TimeKind = "event"
 	for _, f := range e.fields {
 		// Split on the raw bytes: the value may be binary, and safeValue
@@ -158,7 +160,12 @@ func parseJournal(path string, ks *knowledge.Store, w *record.Writer, warnf func
 	if err != nil {
 		return 0, err
 	}
-	j, err := openJournal(f, st.Size())
+	return parseEntries(f, st.Size(), ks, w, warnf)
+}
+
+// parseEntries streams the entries of the journal held in r into the writer.
+func parseEntries(r io.ReaderAt, size int64, ks *knowledge.Store, w *record.Writer, warnf func(string, ...interface{})) (int, error) {
+	j, err := openJournal(r, size)
 	if err != nil {
 		return 0, err
 	}
@@ -185,6 +192,9 @@ func parseJournal(path string, ks *knowledge.Store, w *record.Writer, warnf func
 	}
 	if unreadable > 0 {
 		warnf("%d unreadable entries skipped (dirty or truncated journal)", unreadable)
+	}
+	if listed := uint64(emitted + unreadable); listed < j.hdr.nEntries {
+		warnf("the header counts %d entries, the entry arrays list %d", j.hdr.nEntries, listed)
 	}
 	return emitted, nil
 }

@@ -170,6 +170,77 @@ func TestBareIsAllStreams(t *testing.T) {
 // TestStreamRegistryConsistent: every stream maps only to registered
 // Layer-2 parsers, and together the streams cover all of Layer 2 — so
 // the default (all streams) is the whole matrix.
+// tree writes files by their path under a new folder.
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for rel, content := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// job is a launchd job.
+func job(label string) string {
+	return `<plist version="1.0"><dict><key>Label</key><string>` + label + `</string></dict></plist>`
+}
+
+// TestFailuresShow: a file that cannot be parsed makes the run partial, though it
+// is the only one of its parser, or of all.
+func TestFailuresShow(t *testing.T) {
+	for name, c := range map[string]struct {
+		files  map[string]string
+		status string
+		exit   int
+		failed int
+	}{
+		"the only file of a parser": {map[string]string{"etc/hostname": "web01\n", "Library/LaunchAgents/a.plist": "no list"}, "partial", 3, 1},
+		"one of its two":            {map[string]string{"Library/LaunchAgents/a.plist": "no list", "Library/LaunchAgents/b.plist": job("b")}, "partial", 3, 1},
+		"every file there is":       {map[string]string{"Library/LaunchAgents/a.plist": "no list", "var/log/wtmp": "no logins"}, "partial", 3, 2},
+		"none":                      {map[string]string{"etc/hostname": "web01\n", "Library/LaunchAgents/b.plist": job("b"), "var/log/btmp": ""}, "ok", 0, 0},
+		"no file at all":            {nil, "nothing", 1, 0},
+	} {
+		sum := hunt(t, nil, map[string]string{
+			"GODAEMONHUNTER_INPUT_DIR": tree(t, c.files), "GODAEMONHUNTER_OUT_DIR": t.TempDir(), "GODAEMONHUNTER_WORK_DIR": t.TempDir(),
+		})
+		if sum.Status != c.status || sum.Exit != c.exit || sum.Failed != c.failed {
+			t.Errorf("%s: %s, exit %d, %d failed", name, sum.Status, sum.Exit, sum.Failed)
+		}
+	}
+}
+
+// TestNoFileHidesBehindAnother: two files whose names fold to one are both
+// parsed.
+func TestNoFileHidesBehindAnother(t *testing.T) {
+	in, out := tree(t, map[string]string{
+		"Library/LaunchAgents/com evil.plist": job("with a blank"),
+		"Library/LaunchAgents/com_evil.plist": job("without"),
+	}), t.TempDir()
+	sum := hunt(t, []string{"golaunchd"}, map[string]string{"GOLAUNCHD_INPUT_DIR": in, "GOLAUNCHD_OUT_DIR": out, "GOLAUNCHD_WORK_DIR": t.TempDir()})
+	if sum.Processed != 2 || sum.Skipped != 0 || sum.Records != 2 {
+		t.Errorf("%+v", sum)
+	}
+	files, _ := filepath.Glob(filepath.Join(out, "*.jsonl"))
+	if len(files) != 1 {
+		t.Fatalf("%v", files)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{`"Label":"with a blank"`, `"Label":"without"`} {
+		if strings.Count(string(b), label) != 1 {
+			t.Errorf("%s is not there once:\n%s", label, b)
+		}
+	}
+}
+
 func TestStreamRegistryConsistent(t *testing.T) {
 	l2 := map[string]bool{}
 	for _, s := range subs {

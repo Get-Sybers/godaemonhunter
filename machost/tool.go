@@ -34,6 +34,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/plist"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/proplist"
 )
 
 // hostRecord is the one record shape; RecordType says which family a row
@@ -90,26 +92,10 @@ func classify(rel string) string {
 
 // ---- parsers ---------------------------------------------------------------
 
-func load(rd io.Reader) (map[string]any, error) {
-	b, err := io.ReadAll(io.LimitReader(rd, plist.MaxSize+1))
-	if err != nil {
-		return nil, err
-	}
-	v, err := plist.Decode(b)
-	if err != nil {
-		return nil, err
-	}
-	d := plist.Dict(v)
-	if d == nil {
-		return nil, fmt.Errorf("not a dictionary property list")
-	}
-	return d, nil
-}
-
 // parseSystemVersion emits one os_release row: ProductName / ProductVersion
 // / ProductBuildVersion lifted, every key kept under Fields.
 func parseSystemVersion(rd io.Reader, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}
@@ -142,7 +128,7 @@ func parseSystemVersion(rd io.Reader, w *record.Writer) (int, error) {
 // parsePreferences emits one hostname row from System.System (HostName,
 // LocalHostName, ComputerName) and the hardware Model.
 func parsePreferences(rd io.Reader, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}
@@ -175,7 +161,7 @@ func parsePreferences(rd io.Reader, w *record.Writer) (int, error) {
 // parseGlobalPrefs emits a timezone row (the selected city's zone name)
 // and a locale row (AppleLocale, Country, AppleLanguages) when present.
 func parseGlobalPrefs(rd io.Reader, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}

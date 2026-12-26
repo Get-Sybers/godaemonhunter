@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,7 +19,11 @@ import (
 	"github.com/Get-Sybers/gopinfo/record"
 )
 
-// mkUtmp builds one 384-byte glibc utmp record.
+// The files here are written as on x86; onARM turns them into those of a 64-bit
+// ARM host.
+const utmpRecLen, lastlogLen = 384, 292
+
+// mkUtmp builds one glibc utmp record.
 func mkUtmp(ut int16, pid int32, line, id, user, host string, ip net.IP, sec, usec int32) []byte {
 	b := make([]byte, utmpRecLen)
 	binary.LittleEndian.PutUint16(b[0:2], uint16(ut))
@@ -36,6 +41,26 @@ func mkUtmp(ut int16, pid int32, line, id, user, host string, ip net.IP, sec, us
 		copy(b[348:364], ip.To16())
 	}
 	return b
+}
+
+// onARM is the file of a family as 64-bit ARM lays it out: numbers of 4 bytes,
+// for a utmp record behind its first 336, have 8.
+func onARM(family string, file []byte) []byte {
+	size, head, numbers, pad := utmpRecLen, 336, 3, 4
+	if family == lastlogBase {
+		size, head, numbers, pad = lastlogLen, 0, 1, 0
+	}
+	var out []byte
+	for b := range slices.Chunk(file, size) {
+		out = append(out, b[:head]...)
+		b = b[head:]
+		for range numbers {
+			out = binary.LittleEndian.AppendUint64(out, uint64(int32(binary.LittleEndian.Uint32(b))))
+			b = b[4:]
+		}
+		out = append(append(out, b...), make([]byte, pad)...)
+	}
+	return out
 }
 
 func mkLastlog(slots map[uint32][3]string) []byte { // uid -> {secStr,line,host}

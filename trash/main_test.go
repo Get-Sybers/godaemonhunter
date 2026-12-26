@@ -45,6 +45,39 @@ func TestParseTrashinfo(t *testing.T) {
 	}
 }
 
+// A trashed symbolic link is recorded as it is, not as the file it names, which
+// can be one of the machine the tool runs on.
+func TestTrashedLink(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside")
+	if err := os.WriteFile(outside, []byte("not evidence"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"info", "files"} {
+		if err := os.MkdirAll(filepath.Join(dir, "Trash", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"link": outside, "broken": filepath.Join(dir, "nowhere")} {
+		if err := os.Symlink(target, filepath.Join(dir, "Trash", "files", name)); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		w := record.NewWriter(&buf)
+		if _, err := parseTrashinfo(strings.NewReader(info), filepath.Join(dir, "Trash", "info", name+".trashinfo"), nil, w); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		var rec trashRecord
+		if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if !rec.TrashedFileExists || rec.TrashedSize != 0 {
+			t.Errorf("%s: exists %v, %d bytes", name, rec.TrashedFileExists, rec.TrashedSize)
+		}
+	}
+}
+
 func TestParseTrashinfoRejectsGarbage(t *testing.T) {
 	var buf bytes.Buffer
 	w := record.NewWriter(&buf)

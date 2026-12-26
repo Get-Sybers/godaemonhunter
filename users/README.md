@@ -14,7 +14,9 @@ defaults/aliases/rules (tags like `NOPASSWD` split out, `Raw` always
 kept), sshd directives with their `Match` context, and SSH keys identified
 by the standard OpenSSH SHA256 fingerprint. Crypt strings, NIS entries and
 hashed known_hosts patterns are recorded verbatim — judging them is
-byakugan's.
+byakugan's. Each file is read the way the host reads it, so what works there
+shows: a `passwd` line that ends behind the gid, a sudoers rule for `#1000`,
+an sshd keyword with a tab or a `=` behind it.
 
 Records carry the pinfo envelope (`Tool`, `ToolVersion`, `RecordType`,
 `SourceFilename`, `SourceModified`, `EventTime` UTC, `TimeKind`, and

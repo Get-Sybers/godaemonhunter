@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -122,6 +123,31 @@ func TestQuoteAwareHexDecode(t *testing.T) {
 	argv := e["Argv"].([]any)
 	if len(argv) != 2 || argv[0] != "cat" || argv[1] != "1234" {
 		t.Fatalf("bare-hex a0 should decode, quoted a1 should stay literal: %v", argv)
+	}
+}
+
+// TestLongEventIsSplit: a gzip'd log makes long lines nearly free, so what one
+// event holds in memory has an end. Its records go on in a second one.
+func TestLongEventIsSplit(t *testing.T) {
+	line := `type=PATH msg=audit(1.1:1): name="` + strings.Repeat("a", 4<<20-100) + "\"\n"
+	recs := parse(t, strings.Repeat(line, 5))
+	paths := 0
+	for _, r := range recs {
+		paths += len(r["Paths"].([]any))
+	}
+	if len(recs) != 2 || paths != 5 {
+		t.Fatalf("%d events with %d paths, want 2 with 5", len(recs), paths)
+	}
+}
+
+// TestExecveOverRecords: the kernel writes an argument that does not fit its
+// record in pieces, and argc only in the first record (audit_log_execve_info).
+func TestExecveOverRecords(t *testing.T) {
+	recs := parse(t, `type=EXECVE msg=audit(1.1:1): argc=4 a0="sh" a1="-c" a2_len=18 a2[0]=6563686F206F6E65
+type=EXECVE msg=audit(1.1:1): a2[1]=3B6964 a3=20
+`)
+	if argv, _ := recs[0]["Argv"].([]any); len(recs) != 1 || !reflect.DeepEqual(argv, []any{"sh", "-c", "echo one;id", " "}) {
+		t.Fatalf("argv %q", recs[0]["Argv"])
 	}
 }
 

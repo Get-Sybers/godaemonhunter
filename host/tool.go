@@ -417,7 +417,8 @@ func parseStaged(rd io.Reader, family, root string, w *record.Writer) (int, erro
 // under root carries a NAME or PRETTY_NAME — a staged link text does not.
 func osIdentityStaged(root string) bool {
 	for _, rel := range []string{"etc/os-release", "usr/lib/os-release"} {
-		f, err := os.Open(filepath.Join(root, rel))
+		// in the root: a link out of the evidence leads to this machine's own file
+		f, err := os.OpenInRoot(root, rel)
 		if err != nil {
 			continue
 		}

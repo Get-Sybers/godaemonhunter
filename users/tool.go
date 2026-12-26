@@ -20,7 +20,6 @@
 package users
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"flag"
@@ -37,6 +36,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/discover"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/lines"
 )
 
 // userRecord is the one record shape of gousers; RecordType says which
@@ -156,15 +157,32 @@ func splitList(s string) []string {
 	return out
 }
 
+// parsePasswdLine, parseShadowLine and parseGroupLine take what the host's C
+// library takes: a line may end early, and the last field of passwd and group
+// is all that is left of it. An account in such a line works, so it must show.
 func parsePasswdLine(f []string, rec *userRecord) bool {
-	if len(f) != 7 {
+	if len(f) != 7 && !nisEntry(f) && (len(f) < 4 || num(f[2]) == nil || num(f[3]) == nil) {
 		return false
 	}
+	f = padded(f, 7)
 	rec.RecordType = "account"
 	rec.Username, rec.PasswordField = f[0], f[1]
 	rec.UID, rec.GID = num(f[2]), num(f[3])
-	rec.GECOS, rec.HomeDir, rec.Shell = f[4], f[5], f[6]
+	rec.GECOS, rec.HomeDir, rec.Shell = f[4], f[5], strings.Join(f[6:], ":")
 	return true
+}
+
+// nisEntry tells the lines that let in, or keep out, accounts of a NIS server.
+func nisEntry(f []string) bool {
+	return strings.HasPrefix(f[0], "+") || strings.HasPrefix(f[0], "-")
+}
+
+// padded is f with empty fields up to n.
+func padded(f []string, n int) []string {
+	for len(f) < n {
+		f = append(f, "")
+	}
+	return f
 }
 
 // parseMasterPasswdLine reads a BSD master.passwd row (macOS carries one
@@ -190,9 +208,10 @@ func parseMasterPasswdLine(f []string, rec *userRecord) bool {
 }
 
 func parseShadowLine(f []string, rec *userRecord) bool {
-	if len(f) != 9 {
+	if len(f) > 9 || len(f) < 5 && !nisEntry(f) {
 		return false
 	}
+	f = padded(f, 9)
 	rec.RecordType = "shadow"
 	rec.Username, rec.PasswordCrypt = f[0], f[1]
 	rec.LastChangeDays, rec.MinDays, rec.MaxDays = num(f[2]), num(f[3]), num(f[4])
@@ -210,12 +229,13 @@ func parseShadowLine(f []string, rec *userRecord) bool {
 }
 
 func parseGroupLine(f []string, rec *userRecord) bool {
-	if len(f) != 4 {
+	if len(f) != 4 && !nisEntry(f) && (len(f) < 3 || num(f[2]) == nil) {
 		return false
 	}
+	f = padded(f, 4)
 	rec.RecordType = "group"
 	rec.GroupName, rec.PasswordField = f[0], f[1]
-	rec.GID, rec.Members = num(f[2]), splitList(f[3])
+	rec.GID, rec.Members = num(f[2]), splitList(strings.Join(f[3:], ":"))
 	return true
 }
 
@@ -232,8 +252,15 @@ func parseGshadowLine(f []string, rec *userRecord) bool {
 var (
 	aliasRe = regexp.MustCompile(`^(User_Alias|Runas_Alias|Host_Alias|Cmnd_Alias)\s+(\S+)\s*=\s*(.+)$`)
 	ruleRe  = regexp.MustCompile(`^(.+?)\s+(\S+)\s*=\s*(?:\(([^)]*)\)\s*)?(.+)$`)
-	tagRe   = regexp.MustCompile(`^(NOPASSWD|PASSWD|NOEXEC|EXEC|SETENV|NOSETENV|LOG_INPUT|NOLOG_INPUT|LOG_OUTPUT|NOLOG_OUTPUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW|INTERCEPT|NOINTERCEPT):\s*(.*)$`)
+	tagRe   = regexp.MustCompile(`^(NOPASSWD|PASSWD|NOEXEC|EXEC|SETENV|NOSETENV|LOG_INPUT|NOLOG_INPUT|LOG_OUTPUT|NOLOG_OUTPUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW|INTERCEPT|NOINTERCEPT):\s*`)
+	uidRe   = regexp.MustCompile(`^#-?\d`)
 )
+
+// sudoersComment tells the lines sudo ignores: "#" begins one unless a number
+// follows, a user id, or a directive to include a file.
+func sudoersComment(line string) bool {
+	return strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "#include") && !uidRe.MatchString(line)
+}
 
 func parseSudoersLine(line string, rec *userRecord) bool {
 	rec.Raw = line
@@ -244,8 +271,8 @@ func parseSudoersLine(line string, rec *userRecord) bool {
 			strings.TrimPrefix(strings.TrimPrefix(line, "#includedir"), "#include"),
 			"@includedir"), "@include"))
 		return true
-	case strings.HasPrefix(line, "#"):
-		return false // a comment, not an entry
+	case sudoersComment(line):
+		return false
 	case strings.HasPrefix(line, "Defaults"):
 		rec.RecordType = "sudoers_default"
 		rec.Parameters = strings.TrimSpace(strings.TrimPrefix(line, "Defaults"))
@@ -266,7 +293,7 @@ func parseSudoersLine(line string, rec *userRecord) bool {
 				break
 			}
 			rec.Tags = append(rec.Tags, tm[1])
-			rest = strings.TrimSpace(tm[2])
+			rest = rest[len(tm[0]):]
 		}
 		rec.Commands = splitList(rest)
 	}
@@ -331,14 +358,15 @@ func parseKnownHost(line string, rec *userRecord) bool {
 }
 
 // splitRespectingQuotes splits on spaces outside double quotes (the
-// authorized_keys options field carries quoted commas and spaces).
+// authorized_keys options field carries quoted commas and spaces, and quotes
+// behind a backslash).
 func splitRespectingQuotes(s string) []string {
 	var out []string
 	var cur strings.Builder
-	inQ := false
+	inQ, escaped := false, false
 	for _, r := range s {
 		switch {
-		case r == '"':
+		case r == '"' && !escaped:
 			inQ = !inQ
 			cur.WriteRune(r)
 		case (r == ' ' || r == '\t') && !inQ:
@@ -349,6 +377,7 @@ func splitRespectingQuotes(s string) []string {
 		default:
 			cur.WriteRune(r)
 		}
+		escaped = r == '\\'
 	}
 	if cur.Len() > 0 {
 		out = append(out, cur.String())
@@ -356,31 +385,41 @@ func splitRespectingQuotes(s string) []string {
 	return out
 }
 
+// sshDirective parts a line of sshd_config where sshd does: the keyword may
+// stand in quotes, and white space, one "=" or both end it.
+func sshDirective(line string) (keyword, value string) {
+	line = strings.TrimLeft(strings.TrimPrefix(line, "="), " \t")
+	i := strings.IndexAny(line, " \t=\"")
+	if i < 0 {
+		return line, ""
+	}
+	keyword, value = line[:i], strings.TrimLeft(line[i:], " \t")
+	if quoted, rest, ok := strings.Cut(line[i+1:], `"`); ok && line[i] == '"' {
+		return keyword + quoted, strings.TrimSpace(rest)
+	}
+	return keyword, strings.TrimSpace(strings.TrimPrefix(value, "="))
+}
+
 // ---- file parser -----------------------------------------------------------
+
+// maxContext bounds the Match line that every directive below it repeats; the
+// line's own record has it whole.
+const maxContext = 1024
 
 // parseFile parses one classified file, one record per meaningful line.
 func parseFile(rd io.Reader, family string, w *record.Writer, warnf func(string, ...interface{})) (int, error) {
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	emitted, lineNo, malformed := 0, 0, 0
+	sc := lines.New(rd)
+	if family == "sudoers" { // of these formats the only one with continued lines
+		sc = lines.Continued(rd, sudoersComment)
+	}
+	emitted, malformed := 0, 0
 	matchContext := ""
-	var pending string // sudoers/sshd continuation
 	for sc.Scan() {
-		lineNo++
-		line := strings.TrimRight(sc.Text(), "\r")
-		if pending != "" {
-			line = pending + " " + strings.TrimSpace(line)
-			pending = ""
-		}
-		trimmed := strings.TrimSpace(line)
+		trimmed := sc.Text()
 		if trimmed == "" {
 			continue
 		}
-		if (family == "sudoers" || family == "sshd_config") && strings.HasSuffix(trimmed, "\\") {
-			pending = strings.TrimSpace(strings.TrimSuffix(trimmed, "\\"))
-			continue
-		}
-		rec := &userRecord{Line: lineNo}
+		rec := &userRecord{Line: sc.Line()}
 		ok := false
 		switch family {
 		case "passwd", "master_passwd", "shadow", "group", "gshadow":
@@ -413,15 +452,10 @@ func parseFile(rd io.Reader, family string, w *record.Writer, warnf func(string,
 			if strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			kv := strings.SplitN(trimmed, " ", 2)
-			key := strings.TrimSuffix(kv[0], "=")
 			rec.RecordType = "sshd_config"
-			rec.Keyword = key
-			if len(kv) > 1 {
-				rec.Value = strings.TrimSpace(kv[1])
-			}
-			if strings.EqualFold(key, "Match") {
-				matchContext = rec.Value
+			rec.Keyword, rec.Value = sshDirective(trimmed)
+			if strings.EqualFold(rec.Keyword, "Match") {
+				matchContext = rec.Value[:min(len(rec.Value), maxContext)]
 			} else {
 				rec.MatchContext = matchContext
 			}

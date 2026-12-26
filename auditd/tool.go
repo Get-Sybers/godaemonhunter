@@ -20,6 +20,7 @@ package auditd
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -253,21 +255,7 @@ func (e *auditEvent) apply(rtype string, kv map[string]string, quoted map[string
 			}
 		}
 	case "EXECVE":
-		argc := 0
-		if n, err := strconv.Atoi(kv["argc"]); err == nil {
-			argc = n
-		}
-		for i := 0; ; i++ {
-			ai := "a" + strconv.Itoa(i)
-			v, ok := kv[ai]
-			if !ok {
-				if argc == 0 || i >= argc {
-					break
-				}
-				continue
-			}
-			e.Argv = append(e.Argv, decodeField(v, quoted[ai]))
-		}
+		e.addArgs(kv, quoted)
 	case "CWD":
 		e.Cwd = decodeField(kv["cwd"], quoted["cwd"])
 	case "PATH":
@@ -288,6 +276,47 @@ func (e *auditEvent) apply(rtype string, kv map[string]string, quoted map[string
 				v = decodeField(v, quoted[k])
 			}
 			e.field(k, v)
+		}
+	}
+}
+
+// argRe is the name of an argument in an EXECVE record: a2, or a2[1] for a
+// piece of one that did not fit what was left of its record.
+var argRe = regexp.MustCompile(`^a(\d+)(?:\[(\d+)\])?$`)
+
+// addArgs puts the arguments of one EXECVE record behind the event's. It goes
+// by the arguments that are there: argc is only in the first record of a
+// command, counts those of all of them, and can say anything.
+func (e *auditEvent) addArgs(kv map[string]string, quoted map[string]bool) {
+	type arg struct {
+		n, piece int
+		key      string
+	}
+	var args []arg
+	for k := range kv {
+		if m := argRe.FindStringSubmatch(k); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			piece, _ := strconv.Atoi(m[2])
+			args = append(args, arg{n, piece, k})
+		}
+	}
+	slices.SortFunc(args, func(a, b arg) int {
+		return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.piece, b.piece), cmp.Compare(a.key, b.key))
+	})
+	for i := 0; i < len(args); {
+		first := args[i]
+		var val strings.Builder
+		for ; i < len(args) && args[i].n == first.n; i++ {
+			v := kv[args[i].key]
+			if d, ok := unhex(v); ok && !quoted[args[i].key] {
+				v = d
+			}
+			val.WriteString(v)
+		}
+		if first.piece > 0 && len(e.Argv) > 0 { // begun in the record before
+			e.Argv[len(e.Argv)-1] += val.String()
+		} else {
+			e.Argv = append(e.Argv, val.String())
 		}
 	}
 }
@@ -316,7 +345,11 @@ func parseAudit(rd io.Reader, ks *knowledge.Store, w *record.Writer, warnf func(
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	emitted, unmatched, lines := 0, 0, 0
 	var cur *auditEvent
-	const maxTypesPerEvent = 512
+	held := 0 // bytes of the lines cur is made of
+	const (
+		maxTypesPerEvent = 512
+		maxEventBytes    = 16 << 20 // the kernel's records are 9 KB at most, a line here can be 4 MiB
+	)
 
 	flush := func() error {
 		if cur == nil {
@@ -344,10 +377,11 @@ func parseAudit(rd io.Reader, ks *knowledge.Store, w *record.Writer, warnf func(
 		}
 		node, rtype := m[1], m[2]
 		id := m[3] + "." + m[4] + ":" + m[5]
-		if cur == nil || cur.AuditID != id || len(cur.Types) >= maxTypesPerEvent {
+		if cur == nil || cur.AuditID != id || len(cur.Types) >= maxTypesPerEvent || held+len(line) > maxEventBytes {
 			if err := flush(); err != nil {
 				return emitted, err
 			}
+			held = 0
 			cur = &auditEvent{AuditID: id, Node: node}
 			cur.RecordType = "auditd_event"
 			sec, _ := strconv.ParseInt(m[3], 10, 64)
@@ -355,6 +389,7 @@ func parseAudit(rd io.Reader, ks *knowledge.Store, w *record.Writer, warnf func(
 			cur.EventTime = tstamp.Unix(sec, ms*int64(1e6))
 			cur.TimeKind = "event"
 		}
+		held += len(line)
 		cur.Types = append(cur.Types, rtype)
 		// ENRICHED log_format appends auditd's interpreted fields after an ASCII
 		// GS (0x1d) separator (records themselves are RS 0x1e). Interpretation is

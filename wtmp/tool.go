@@ -3,10 +3,13 @@
 //
 // Parses the classic glibc binary login records:
 //
-//   - utmp/wtmp/btmp — 384-byte `struct utmp` records (wtmp is the history,
-//     btmp the failed logins), rotations and gzip included;
-//   - lastlog — the sparse per-UID last-login table (292-byte records, the
-//     UID is the record index).
+//   - utmp/wtmp/btmp — `struct utmp` records (wtmp is the history, btmp the
+//     failed logins), rotations and gzip included;
+//   - lastlog — the sparse per-UID last-login table (the UID is the record
+//     index).
+//
+// glibc lays both out in two ways, by the kind of host (layouts.go): the file
+// itself tells which.
 //
 // Records follow the byakugan-alignment rules (docs/linux §4.1): the utmp
 // record type stays the native 1–9 vocabulary (never CAR's login_type), a
@@ -34,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,8 +56,6 @@ import (
 const (
 	utEmpty      = 0
 	utAccounting = 9
-	utmpRecLen   = 384
-	lastlogLen   = 292
 	// macOS utmpx on disk (private/var/run/utmpx, var/log/wtmp on older
 	// releases): 628-byte records — ut_user[256], ut_id[4], ut_line[32],
 	// ut_pid, ut_type, then a 32-bit timeval at 300, ut_host[256] at 308
@@ -90,7 +92,7 @@ type utmpRecord struct {
 	IPAddress     string `json:"IPAddress,omitempty"`
 	ExitTerm      int16  `json:"ExitTermination,omitempty"`
 	ExitStatus    int16  `json:"ExitStatus,omitempty"`
-	Session       int32  `json:"Session,omitempty"`
+	Session       int64  `json:"Session,omitempty"`
 }
 
 // lastlogRecord is one populated lastlog slot (RecordType "lastlog").
@@ -155,106 +157,66 @@ func addr(b []byte) string {
 	return net.IP(b[0:16]).String()
 }
 
-// parseUtmp reads 384-byte struct-utmp records from r, emitting one record
-// per non-EMPTY entry. It tolerates a truncated trailing record (warned, not
-// fatal) but rejects a stream whose records do not look like glibc utmp.
+// parseUtmp reads struct-utmp records from r, emitting one for each that is not
+// EMPTY.
 func parseUtmp(r io.Reader, source string, w *record.Writer, warnf func(string, ...interface{})) (int, error) {
-	buf := make([]byte, utmpRecLen)
-	emitted, valid, invalid := 0, 0, 0
-	for {
-		_, err := io.ReadFull(r, buf)
-		if err == io.EOF {
-			break
+	emitted := 0
+	err := eachRecord(r, utmpFile, warnf, func(l layout, _ int64, b []byte) (bool, error) {
+		ut := int16(binary.LittleEndian.Uint16(b))
+		if ut <= utEmpty || ut > utAccounting {
+			return false, nil
 		}
-		if err == io.ErrUnexpectedEOF {
-			if valid > 0 {
-				warnf("truncated trailing record ignored")
-				break
-			}
-			return emitted, fmt.Errorf("short file: not utmp records")
-		}
-		if err != nil {
-			return emitted, err
-		}
-		ut := int16(binary.LittleEndian.Uint16(buf[0:2]))
-		if ut < utEmpty || ut > utAccounting {
-			invalid++
-			if invalid > valid+8 {
-				return emitted, fmt.Errorf("not a glibc utmp layout (record type %d)", ut)
-			}
-			continue
-		}
-		valid++
-		if ut == utEmpty {
-			continue
+		sec, usec := l.login(b)
+		if !microseconds(usec) {
+			usec = 0 // damaged: the second still stands
 		}
 		rec := &utmpRecord{
 			Source:        source,
 			LoginType:     ut,
 			LoginTypeName: utTypeNames[ut],
-			PID:           int32(binary.LittleEndian.Uint32(buf[4:8])),
-			Terminal:      cstr(buf[8:40]),
-			TerminalID:    cstr(buf[40:44]),
-			Username:      cstr(buf[44:76]),
-			Hostname:      cstr(buf[76:332]),
-			ExitTerm:      int16(binary.LittleEndian.Uint16(buf[332:334])),
-			ExitStatus:    int16(binary.LittleEndian.Uint16(buf[334:336])),
-			Session:       int32(binary.LittleEndian.Uint32(buf[336:340])),
-			IPAddress:     addr(buf[348:364]),
+			PID:           int32(binary.LittleEndian.Uint32(b[4:8])),
+			Terminal:      cstr(b[8:40]),
+			TerminalID:    cstr(b[40:44]),
+			Username:      cstr(b[44:76]),
+			Hostname:      cstr(b[76:332]),
+			ExitTerm:      int16(binary.LittleEndian.Uint16(b[332:334])),
+			ExitStatus:    int16(binary.LittleEndian.Uint16(b[334:336])),
+			Session:       l.number(b[336:]),
+			IPAddress:     addr(b[336+3*l.word:][:16]),
 		}
-		sec := int64(int32(binary.LittleEndian.Uint32(buf[340:344])))
-		usec := int64(int32(binary.LittleEndian.Uint32(buf[344:348])))
 		rec.RecordType = "utmp"
 		rec.EventTime = tstamp.Unix(sec, usec*1000)
 		rec.TimeKind = "event"
 		if err := w.Write(rec); err != nil {
-			return emitted, err
+			return false, err
 		}
 		emitted++
-	}
-	if valid == 0 && emitted == 0 {
-		return 0, fmt.Errorf("no utmp records found")
-	}
-	if invalid > 0 {
-		warnf("%d records with out-of-range type skipped", invalid)
-	}
-	return emitted, nil
+		return true, nil
+	})
+	return emitted, err
 }
 
 // parseLastlog reads the sparse per-UID table, emitting one record per
 // populated slot (zero-time, empty slots are the table's normal state).
 func parseLastlog(r io.Reader, ks *knowledge.Store, w *record.Writer, warnf func(string, ...interface{})) (int, error) {
-	buf := make([]byte, lastlogLen)
 	emitted := 0
-	var uid uint32
-	for ; ; uid++ {
-		_, err := io.ReadFull(r, buf)
-		if err == io.EOF {
-			break
+	err := eachRecord(r, lastlogFile, warnf, func(l layout, uid int64, b []byte) (bool, error) {
+		sec, line, host := l.last(b)
+		rec := &lastlogRecord{Source: lastlogBase, UID: uint32(uid), Terminal: cstr(line), Hostname: cstr(host)}
+		if sec == 0 && rec.Terminal == "" && rec.Hostname == "" || uid > math.MaxUint32 {
+			return false, nil
 		}
-		if err == io.ErrUnexpectedEOF {
-			warnf("truncated trailing lastlog slot ignored")
-			break
-		}
-		if err != nil {
-			return emitted, err
-		}
-		sec := int64(int32(binary.LittleEndian.Uint32(buf[0:4])))
-		line, host := cstr(buf[4:36]), cstr(buf[36:292])
-		if sec == 0 && line == "" && host == "" {
-			continue
-		}
-		rec := &lastlogRecord{Source: lastlogBase, UID: uid, Terminal: line, Hostname: host}
-		rec.UIDName = ks.Username(strconv.FormatUint(uint64(uid), 10))
+		rec.UIDName = ks.Username(strconv.FormatInt(uid, 10))
 		rec.RecordType = "lastlog"
 		rec.EventTime = tstamp.Unix(sec, 0)
 		rec.TimeKind = "last_login"
 		if err := w.Write(rec); err != nil {
-			return emitted, err
+			return false, err
 		}
 		emitted++
-	}
-	return emitted, nil
+		return true, nil
+	})
+	return emitted, err
 }
 
 // parseUtmpx reads macOS 628-byte utmpx records. The file opens with a

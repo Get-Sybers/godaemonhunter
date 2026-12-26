@@ -44,8 +44,9 @@ type trashRecord struct {
 	TrashedSize       int64  `json:"TrashedSize,omitempty"`
 }
 
-// parseTrashinfo parses one [Trash Info] file. The paired content file is
-// looked up at ../files/<name> relative to the info file when path != "".
+// parseTrashinfo parses one [Trash Info] file: of a key that occurs more than
+// once the first counts, says the XDG spec. The paired content file is looked
+// up at ../files/<name> relative to the info file when path != "".
 func parseTrashinfo(rd io.Reader, infoPath string, loc *time.Location, w *record.Writer) (int, error) {
 	rec := &trashRecord{}
 	rec.RecordType = "trashinfo"
@@ -57,7 +58,7 @@ func parseTrashinfo(rd io.Reader, infoPath string, loc *time.Location, w *record
 		case line == "" || strings.HasPrefix(line, "#"):
 		case line == "[Trash Info]":
 			seenHeader = true
-		case strings.HasPrefix(line, "Path="):
+		case strings.HasPrefix(line, "Path=") && rec.OriginalPath == "":
 			rec.OriginalPathRaw = line[len("Path="):]
 			if dec, err := url.PathUnescape(rec.OriginalPathRaw); err == nil {
 				rec.OriginalPath = dec
@@ -67,7 +68,7 @@ func parseTrashinfo(rd io.Reader, infoPath string, loc *time.Location, w *record
 			if rec.OriginalPath == rec.OriginalPathRaw {
 				rec.OriginalPathRaw = "" // only keep the raw form when it differs
 			}
-		case strings.HasPrefix(line, "DeletionDate="):
+		case strings.HasPrefix(line, "DeletionDate=") && rec.DeletionDateRaw == "":
 			rec.DeletionDateRaw = line[len("DeletionDate="):]
 			if t, ok := tstamp.FlexibleIn(rec.DeletionDateRaw, loc); ok {
 				rec.EventTime = tstamp.ISO8601(t)
@@ -84,7 +85,8 @@ func parseTrashinfo(rd io.Reader, infoPath string, loc *time.Location, w *record
 	if infoPath != "" {
 		name := strings.TrimSuffix(filepath.Base(infoPath), ".trashinfo")
 		twin := filepath.Join(filepath.Dir(infoPath), "..", "files", name)
-		if st, err := os.Stat(twin); err == nil {
+		// Lstat: a trashed link is the evidence, what it points to need not be
+		if st, err := os.Lstat(twin); err == nil {
 			rec.TrashedFileExists = true
 			if st.Mode().IsRegular() {
 				rec.TrashedSize = st.Size()

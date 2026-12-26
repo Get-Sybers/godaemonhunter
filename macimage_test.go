@@ -36,6 +36,9 @@ if [ "$vol" = "7" ]; then
   printf '<plist version="1.0"><dict><key>ProductName</key><string>macOS</string><key>ProductVersion</key><string>12.7.3</string><key>ProductBuildVersion</key><string>21H1015</string></dict></plist>' > "$out/System/Library/CoreServices/SystemVersion.plist"
   printf '<plist version="1.0"><dict><key>Label</key><string>com.apple.example</string><key>Program</key><string>/usr/libexec/example</string></dict></plist>' > "$out/System/Library/LaunchDaemons/com.apple.example.plist"
   printf '{"path":"","image":"mac.E01","disk_id":"ecf3c5a8-50b0-4d2d-8a6a-ed0c0ea429e9"}\n{"image":"mac.E01","volume":"p2/apfs5","volume_guid":"a7d3a58b-c580-49cf-92c2-54059e9792ed","part_guid":"a0c564ae-2534-433a-97d8-a65d636e205c","part_offset":20480,"path":"/System/Library/CoreServices/SystemVersion.plist","inode":11}\n{"image":"mac.E01","volume":"p2/apfs5","volume_guid":"a7d3a58b-c580-49cf-92c2-54059e9792ed","part_guid":"a0c564ae-2534-433a-97d8-a65d636e205c","part_offset":20480,"path":"/System/Library/LaunchDaemons/com.apple.example.plist","inode":12}\n' > "$out/materialise.jsonl"
+  if [ -n "${GOMOUNT_STUB_PARTIAL:-}" ]; then
+    echo '{"tool":"gomount","subtool":"materialise","status":"partial","processed":1,"failed":1,"failures":[{"item":"mac.E01","error":"1 file(s) failed to read"}],"exit":3}'; exit 3
+  fi
 else
   mkdir -p "$out/private/var/db/dslocal/nodes/Default/users" "$out/Library/Preferences/SystemConfiguration"
   printf '<plist version="1.0"><dict><key>name</key><array><string>gl</string></array><key>uid</key><array><string>501</string></array><key>gid</key><array><string>20</string></array></dict></plist>' > "$out/private/var/db/dslocal/nodes/Default/users/gl.plist"
@@ -146,5 +149,25 @@ func TestHuntPullsMacSystemVolume(t *testing.T) {
 		if strings.HasPrefix(e.Name(), "mac.E01") {
 			t.Fatalf("scratch left behind: %s", e.Name())
 		}
+	}
+}
+
+// TestMacSystemVolumeIncomplete: a file of the System volume that cannot be read
+// costs neither the others there nor the word that it is missing.
+func TestMacSystemVolumeIncomplete(t *testing.T) {
+	t.Setenv("GOMOUNT_STUB_PARTIAL", "1")
+	in, out := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(in, "mac.E01"), []byte("EVF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := hunt(t, nil, map[string]string{
+		"GOMOUNT_BIN":              macGomountStub(t),
+		"GODAEMONHUNTER_INPUT_DIR": in, "GODAEMONHUNTER_OUT_DIR": out, "GODAEMONHUNTER_WORK_DIR": t.TempDir(),
+	})
+	if sum.Status != "partial" || sum.Exit != 3 || len(sum.Failures) != 1 || !strings.Contains(sum.Failures[0].Error, "system volume: gomount materialise: 1 file(s)") {
+		t.Fatalf("%+v", sum)
+	}
+	if job := readFlat(t, filepath.Join(out, "golaunchd")); job["Label"] != "com.apple.example" {
+		t.Fatalf("launchd: %v", job)
 	}
 }

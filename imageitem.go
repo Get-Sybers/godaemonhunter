@@ -37,10 +37,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/Get-Sybers/gopinfo/batch"
 	"github.com/Get-Sybers/gopinfo/diskimage"
 )
 
@@ -51,47 +53,58 @@ import (
 var macSystemSets = []string{"macos-system"}
 
 // materialiseImage pulls the artefact sets out of image into the scratch
-// tree <work>/<image item> and returns it. The name is deterministic — the
-// records' origin paths read <work>/<image>/<volume path>, and a tree a
-// killed run left behind is cleared before the pull. gomount's exit 1
-// (nothing on the volume matched) is not an error: the tree is simply empty
-// and the parsers find nothing, like a loose folder without their artefact.
-func materialiseImage(getenv func(string) string, work, image string, sets []string) (string, error) {
-	scratch := filepath.Join(work, diskimage.ImageItemName(filepath.Dir(image), image))
+// tree <work>/<name> and returns it. name is the image's own in this run
+// (itemNames): two images in one tree would be one host. A tree a killed run
+// left behind is cleared before the pull. gomount's exit 1 (nothing on the
+// volume matched) is not an error: the tree is simply empty and the parsers
+// find nothing, like a loose folder without their artefact. missed says what
+// is on the image and could not be read, "" when that is nothing: the parsers
+// run on the rest, and the run is partial.
+func materialiseImage(getenv func(string) string, work, name, image string, sets []string) (scratch, missed string, err error) {
+	scratch = filepath.Join(work, name)
 	if err := os.RemoveAll(scratch); err != nil {
-		return "", fmt.Errorf("clear scratch %s: %w", scratch, err)
+		return "", "", fmt.Errorf("clear scratch %s: %w", scratch, err)
 	}
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
-		return "", fmt.Errorf("scratch under %s: %w", work, err)
+		return "", "", fmt.Errorf("scratch under %s: %w", work, err)
 	}
 	// --manifest: the origin record of every staged file (rule 2), which
 	// the batch runtime joins onto the records as Origin
-	if err := runMaterialise(getenv, scratch, image, sets, 0, true); err != nil {
+	missed, err = runMaterialise(getenv, scratch, image, sets, 0, true)
+	if err != nil {
 		os.RemoveAll(scratch)
-		return "", err
+		return "", "", err
 	}
-	// the second pass is best-effort: the Data volume's surface is staged,
-	// the System volume's is reported and skipped. A collection is one
-	// host's root tree, never a Mac Data/System pair, so it gets no second
-	// identify (which would spool a gzip'd archive once more for nothing).
+	// the second pass is best-effort: without the System volume's surface the
+	// Data volume's stands. A collection is one host's root tree, never a Mac
+	// Data/System pair, so it gets no second identify (which would spool a
+	// gzip'd archive once more for nothing).
 	if !isArchiveItem(image) {
-		if err := materialiseMacSystem(getenv, work, scratch, image); err != nil {
-			fmt.Fprintf(os.Stderr, "godaemonhunter: %s: system volume: %v\n", filepath.Base(image), err)
+		system, err := materialiseMacSystem(getenv, work, scratch, image)
+		if err != nil {
+			system = err.Error()
+		}
+		if system != "" {
+			missed = strings.TrimPrefix(missed+"; system volume: "+system, "; ")
 		}
 	}
-	return scratch, nil
+	if missed != "" {
+		fmt.Fprintf(os.Stderr, "godaemonhunter: %s: incomplete: %s\n", filepath.Base(image), missed)
+	}
+	return scratch, missed, nil
 }
 
 // runMaterialise pulls sets from the image (volume 0 = gomount's choice)
 // into out with a manifest. gomount's exit 1 (nothing matched) is not an
-// error. hash adds --hash, streaming a sha256 over the container bytes as
+// error, and neither is its exit 3 when a part of the artefacts landed: missed
+// then has what gomount says of the others. hash adds --hash, streaming a sha256 over the container bytes as
 // delivered and recording it as image_sha256 on the manifest's metadata row
 // (the shared stamp joins it onto every record as Origin.ImageSHA256) — one
 // extra sequential read of the image, paid once on the primary pull. The Mac
 // System-volume second pass passes hash=false: image_sha256 is image-level, so
 // the System rows inherit it as the metadata default rather than re-read the
 // whole image to hash it twice.
-func runMaterialise(getenv func(string) string, out, image string, sets []string, volume int, hash bool) error {
+func runMaterialise(getenv func(string) string, out, image string, sets []string, volume int, hash bool) (missed string, err error) {
 	args := []string{"materialise", "--out", out, "--manifest"}
 	if hash {
 		args = append(args, "--hash")
@@ -105,18 +118,24 @@ func runMaterialise(getenv func(string) string, out, image string, sets []string
 	args = append(args, image)
 	cmd := exec.Command(diskimage.GomountPath(getenv), args...)
 	cmd.Stderr = os.Stderr
-	cmd.Stdout = nil // its summary line is not ours to print
+	var line bytes.Buffer // its summary line is not ours to print
+	cmd.Stdout = &line
 	// a gzip'd collection is spooled under TMPDIR while gomount reads it:
 	// the disk-backed work dir, never the container's tmpfs
 	cmd.Env = append(os.Environ(), "TMPDIR="+filepath.Dir(out))
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return nil // nothing pulled
-		}
-		return fmt.Errorf("gomount materialise %s: %w", filepath.Base(image), err)
+	err = cmd.Run()
+	var ee *exec.ExitError
+	if err == nil || errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return "", nil // all of it, or nothing to pull
 	}
-	return nil
+	var sum batch.Summary
+	if json.Unmarshal(line.Bytes(), &sum) == nil && len(sum.Failures) > 0 {
+		if sum.Processed > 0 {
+			return "gomount materialise: " + sum.Failures[0].Error, nil
+		}
+		err = fmt.Errorf("%w: %s", err, sum.Failures[0].Error)
+	}
+	return "", fmt.Errorf("gomount materialise %s: %w", filepath.Base(image), err)
 }
 
 // identifiedVolume is the slice of gomount identify's volume rows this
@@ -158,11 +177,48 @@ func discoverArchives(dir string) []string {
 	return out
 }
 
-// selectedItems resolves the IMAGE setting: a named collection archive is
-// taken as it is (gomount confirms it when the hunt opens it), anything
-// else goes through the shared disk-image selection — one named image, or
-// every image directly under the input tree.
+// candidates lists what a run over all of in can take for a host: the disk
+// images and the archives directly under it, by name.
+func candidates(in string) []string {
+	return append(diskimage.DiscoverImages(in), discoverArchives(in)...)
+}
+
+// itemNames gives each of items the name of its folders in this run. Names are
+// folded, so two items can be called the same; both are named with a hash then,
+// and none hides behind the other. All candidates count for that, not items
+// alone: an image has the name in a run over it that it has in a run over all.
+func itemNames(in string, items []string) map[string]string {
+	return diskimage.ImageItemNames(in, append(candidates(in), items...))
+}
+
+// selectedItems resolves the IMAGE setting: one named image or archive, or every
+// image directly under the input tree. IMAGE can spell the path of one there in
+// its own way, or go by a link: it is the same item, under the path it has there.
 func selectedItems(in, selected string) ([]string, error) {
+	items, err := selection(in, selected)
+	if err != nil || selected == "" {
+		return items, err
+	}
+	known := candidates(in)
+	if slices.Contains(known, items[0]) {
+		return items, nil
+	}
+	st, err := os.Stat(items[0])
+	if err != nil {
+		return nil, fmt.Errorf("IMAGE %s: %w", selected, err)
+	}
+	for _, p := range known {
+		if other, err := os.Stat(p); err == nil && os.SameFile(st, other) {
+			return []string{p}, nil
+		}
+	}
+	return items, nil
+}
+
+// selection finds what IMAGE names: a collection archive is taken as it is
+// (gomount confirms it when the hunt opens it), anything else goes through the
+// shared disk-image selection.
+func selection(in, selected string) ([]string, error) {
 	if selected == "" || !isArchiveItem(selected) {
 		return diskimage.SelectedImages(in, selected)
 	}
@@ -250,11 +306,12 @@ func identifyVolumes(getenv func(string) string, work, image string) ([]identifi
 // side already staged are left as they are, the manifest rows are
 // appended (each row names its own volume, so provenance stays exact).
 // An image without that pair, or a gomount without identify, is left as
-// the first pass staged it.
-func materialiseMacSystem(getenv func(string) string, work, scratch, image string) error {
+// the first pass staged it. missed is what could not be read, as for
+// runMaterialise.
+func materialiseMacSystem(getenv func(string) string, work, scratch, image string) (missed string, err error) {
 	vols, err := identifyVolumes(getenv, work, image)
 	if err != nil {
-		return nil // no stack to consult: nothing to add
+		return "", nil // no stack to consult: nothing to add
 	}
 	data, system := 0, 0
 	for _, v := range vols {
@@ -270,20 +327,21 @@ func materialiseMacSystem(getenv func(string) string, work, scratch, image strin
 		}
 	}
 	if data == 0 || system == 0 {
-		return nil
+		return "", nil
 	}
 	side := scratch + ".system"
 	if err := os.RemoveAll(side); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.MkdirAll(side, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(side)
-	if err := runMaterialise(getenv, side, image, macSystemSets, system, false); err != nil {
-		return err
+	missed, err = runMaterialise(getenv, side, image, macSystemSets, system, false)
+	if err != nil {
+		return "", err
 	}
-	return mergeStage(side, scratch)
+	return missed, mergeStage(side, scratch)
 }
 
 // mergeStage moves every staged file of src that dst lacks into dst and
