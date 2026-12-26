@@ -6,6 +6,8 @@ All notable changes are documented here, following
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-26
+
 ### Added
 
 - **MIT licence.** `LICENSE` (MIT, Copyright (c) 2026 Get-Sybers), the same text as gopinfo's and
@@ -24,6 +26,10 @@ All notable changes are documented here, following
   workflow every Monday: the hook revisions in `.github/.pre-commit-config.yaml` move to the newest
   release at least seven days old and the `go` directive to the newest Go, in one signed pull
   request that the gate then judges.
+- gopinfo is v0.7.1 (was v0.5.1). Nothing godaemonhunter uses of it changed.
+- CI calls BalrogsGate v0.5.0, which holds this repository to BalrogsGate's latest release.
+  Dependabot takes that release the next day, and the modules of Get-Sybers without its
+  seven days of waiting.
 
 ### Fixed
 
@@ -183,7 +189,8 @@ this and the earlier tags.
 
 ## [0.1.0] - 2026-09-28
 
-[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.3.0...v0.4.0

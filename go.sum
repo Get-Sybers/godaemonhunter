@@ -1,5 +1,5 @@
-github.com/Get-Sybers/gopinfo v0.5.1 h1:3LMHnTRlGM9Ou3vPLj19R4QVGieDS7UERbtFuvLALtQ=
-github.com/Get-Sybers/gopinfo v0.5.1/go.mod h1:1leLLwERhLtHqC8wuzHDdUiw+oafddhP/oq3blTfQmI=
+github.com/Get-Sybers/gopinfo v0.7.1 h1:VFeOkYtoCl8xPY+mj7O4bYvXGjBXnUG3KVSXk4dlGoc=
+github.com/Get-Sybers/gopinfo v0.7.1/go.mod h1:oYuVAeea9D7/yT5WcFwEnzPmdysUdQ6Omu2dI/+cLtE=
 github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
 github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/pierrec/lz4/v4 v4.1.35 h1:gb6cKNrUwWd1R9W3Vo5o+ahQ61JgPMQmNJQqPkmrW7I=
