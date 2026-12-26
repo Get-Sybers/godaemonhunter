@@ -6,6 +6,10 @@ All notable changes are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- CI calls BalrogsGate v0.8.0 (was v0.7.0).
+
 ## [0.5.0] - 2026-12-26
 
 **Run it again over the hosts you have.** Records were missing or wrong for ordinary hosts:
@@ -289,7 +293,8 @@ this and the earlier tags.
 
 ## [0.1.0] - 2026-09-28
 
-[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Get-Sybers/godaemonhunter/compare/v0.4.0...v0.4.1
