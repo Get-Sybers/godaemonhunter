@@ -19,12 +19,14 @@
 package fsevents
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,56 +51,75 @@ type fseventRecord struct {
 // further u32 this tool reads past but does not emit.
 var recLen = map[string]int{"1SLD": 12, "2SLD": 20, "3SLD": 24}
 
+// maxPath bounds the path of one record; macOS itself stops at 1024 bytes.
+const maxPath = 64 << 10
+
 // parseDLS reads an fseventsd DLS stream (already gunzipped by the caller):
 // one or more pages, each a 4-byte magic ("1SLD"/"2SLD"/"3SLD"), a 4-byte
 // unknown word and a 4-byte little-endian page size, then records until the
 // page end. A record is a NUL-terminated path, an event id (u64 LE), flags
 // (u32 LE) and, for 2SLD/3SLD, a node id (u64 LE). Empty-path records are page
-// padding and are skipped. A page whose size overruns the buffer (a truncated
+// padding and are skipped. A page whose size overruns the stream (a truncated
 // log) is parsed to the end of what is present rather than failing the file.
+// The stream is never held in memory: a small gzip file can be a very long one.
 func parseDLS(rd io.Reader, w *record.Writer) (int, error) {
-	buf, err := io.ReadAll(rd)
-	if err != nil {
-		return 0, err
-	}
+	page := &io.LimitedReader{R: rd}
+	br := bufio.NewReaderSize(page, maxPath)
+	head, fixed := make([]byte, 12), make([]byte, 24)
 	n := 0
-	for off := 0; off+12 <= len(buf); {
-		magic := string(buf[off : off+4])
+	for off := int64(0); ; {
+		if _, err := io.ReadFull(rd, head); err != nil {
+			return n, unlessCut(err)
+		}
+		magic := string(head[:4])
 		rl, ok := recLen[magic]
 		if !ok {
 			return n, fmt.Errorf("not a DLS page at offset %d (magic %q)", off, magic)
 		}
-		pageSize := int(binary.LittleEndian.Uint32(buf[off+8 : off+12]))
-		end := off + pageSize
-		if pageSize < 12 || end > len(buf) {
-			end = len(buf)
+		pageSize := int64(binary.LittleEndian.Uint32(head[8:]))
+		if pageSize < 12 {
+			pageSize = math.MaxInt64 // no size: to the end of the log
 		}
-		for p := off + 12; p < end; {
-			z := bytes.IndexByte(buf[p:end], 0)
-			if z < 0 || p+z+1+rl > end {
+		off += pageSize
+		page.N = pageSize - 12
+		br.Reset(page)
+		for {
+			z, err := br.ReadSlice(0)
+			if err != nil {
 				break
 			}
-			path := string(buf[p : p+z])
-			p += z + 1
-			rec := &fseventRecord{Path: path}
-			rec.RecordType = "fsevent"
-			rec.EventID = binary.LittleEndian.Uint64(buf[p : p+8])
-			rec.Flags = binary.LittleEndian.Uint32(buf[p+8 : p+12])
-			if magic != "1SLD" {
-				rec.NodeID = binary.LittleEndian.Uint64(buf[p+12 : p+20])
+			path := string(z[:len(z)-1])
+			if _, err := io.ReadFull(br, fixed[:rl]); err != nil {
+				break
 			}
-			p += rl
 			if path == "" {
 				continue // page padding / terminator
+			}
+			rec := &fseventRecord{Path: path}
+			rec.RecordType = "fsevent"
+			rec.EventID = binary.LittleEndian.Uint64(fixed[:8])
+			rec.Flags = binary.LittleEndian.Uint32(fixed[8:12])
+			if magic != "1SLD" {
+				rec.NodeID = binary.LittleEndian.Uint64(fixed[12:20])
 			}
 			if err := w.Write(rec); err != nil {
 				return n, err
 			}
 			n++
 		}
-		off = end
+		if _, err := io.Copy(io.Discard, br); err != nil { // what no record fills
+			return n, unlessCut(err)
+		}
 	}
-	return n, nil
+}
+
+// unlessCut is err, or nil when all it says is that the log ends here: at its
+// end, or where a truncated file was cut.
+func unlessCut(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	return err
 }
 
 // isFseventsLog matches the gzip'd DLS logs under a `/.fseventsd/` directory,

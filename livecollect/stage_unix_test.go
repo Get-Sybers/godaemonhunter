@@ -166,6 +166,64 @@ func TestStageRejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
+// TestStageLinksHideNothing: a file is staged under its own name whatever other
+// names it has. Staged under the first alone, `ln -s passwd /etc/aaa` took the
+// accounts out of the collection.
+func TestStageLinksHideNothing(t *testing.T) {
+	root := t.TempDir()
+	mk(t, filepath.Join(root, "etc/passwd"), "root:x:0:0::/root:/bin/sh\n")
+	mk(t, filepath.Join(root, "etc/shadow"), "root:!:1::::::\n")
+	if err := os.Symlink("passwd", filepath.Join(root, "etc/aaa")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(root, "etc/shadow"), filepath.Join(root, "etc/bbb")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Stage(Options{OS: "linux", Root: root, WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	for _, rel := range []string{"etc/passwd", "etc/aaa", "etc/shadow", "etc/bbb"} {
+		if !staged(t, res.Dir, rel) {
+			t.Errorf("%s was not staged", rel)
+		}
+	}
+	if want := int64(len("root:x:0:0::/root:/bin/sh\n") + len("root:!:1::::::\n")); res.Files != 4 || res.Bytes != want {
+		t.Errorf("%d files and %d bytes copied, want 4 and %d", res.Files, res.Bytes, want)
+	}
+}
+
+// TestStageSkipsAFifoArtefact: opening a FIFO waits for someone to write to it,
+// so one in the place of a history would stop the collection.
+func TestStageSkipsAFifoArtefact(t *testing.T) {
+	root := t.TempDir()
+	mk(t, filepath.Join(root, "home/alice/.zsh_history"), "id\n")
+	if err := syscall.Mkfifo(filepath.Join(root, "home/alice/.bash_history"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Stage(Options{OS: "linux", Root: root, WorkDir: t.TempDir()})
+	if err != nil || !staged(t, res.Dir, "home/alice/.zsh_history") || staged(t, res.Dir, "home/alice/.bash_history") {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+// TestStageSkipsAHomeOutside: a home that is a link out of the live root, a bind
+// mount of another machine, is not that machine's.
+func TestStageSkipsAHomeOutside(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	mk(t, filepath.Join(outside, ".bash_history"), "the analyst's own\n")
+	if err := os.MkdirAll(filepath.Join(root, "home"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "home/alice")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Stage(Options{OS: "linux", Root: root, WorkDir: t.TempDir()})
+	if err != nil || res.Files != 0 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
 // TestStageFollowsFileSymlinkWithinRoot keeps the legitimate case working: a
 // file symlink to a regular file inside the live root is followed and its
 // content copied — this is what stages a real os-release behind the common

@@ -57,6 +57,21 @@ func TestLSBReleasePrecedence(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a link out of the evidence", func(t *testing.T) {
+		root, outside := t.TempDir(), filepath.Join(t.TempDir(), "os-release")
+		if err := os.WriteFile(outside, []byte("NAME=\"The analyst's machine\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(root, "etc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "etc/os-release")); err != nil {
+			t.Fatal(err)
+		}
+		if osIdentityStaged(root) {
+			t.Error("the identity of the machine the tool runs on was taken for the evidence's")
+		}
+	})
 	// a lone file (no root) keeps its own type
 	var buf bytes.Buffer
 	w := record.NewWriter(&buf)

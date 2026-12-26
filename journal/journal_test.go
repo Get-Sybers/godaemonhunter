@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -107,6 +109,11 @@ func (b *jb) addEntryArray(next uint64, offs []uint64) uint64 {
 	return off
 }
 
+// link names next as the array after the one at off.
+func (b *jb) link(off, next uint64) {
+	binary.LittleEndian.PutUint64(b.buf[off+16:], next)
+}
+
 func (b *jb) finish(entryArray uint64, nEntries uint64, extraFlags uint32) []byte {
 	le := binary.LittleEndian
 	copy(b.buf[0:8], journalMagic)
@@ -122,7 +129,7 @@ func (b *jb) finish(entryArray uint64, nEntries uint64, extraFlags uint32) []byt
 	return b.buf
 }
 
-func lz4Payload(t *testing.T, s string) []byte {
+func lz4Payload(t testing.TB, s string) []byte {
 	t.Helper()
 	dst := make([]byte, lz4.CompressBlockBound(len(s)))
 	n, err := lz4.CompressBlock([]byte(s), dst, nil)
@@ -135,7 +142,7 @@ func lz4Payload(t *testing.T, s string) []byte {
 	return out
 }
 
-func zstdPayload(t *testing.T, s string) []byte {
+func zstdPayload(t testing.TB, s string) []byte {
 	t.Helper()
 	enc, err := zstd.NewWriter(nil)
 	if err != nil {
@@ -145,7 +152,7 @@ func zstdPayload(t *testing.T, s string) []byte {
 	return enc.EncodeAll([]byte(s), nil)
 }
 
-func xzPayload(t *testing.T, s string) []byte {
+func xzPayload(t testing.TB, s string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw, err := xz.NewWriter(&buf)
@@ -229,6 +236,26 @@ func TestRegularJournal(t *testing.T) {
 	}
 }
 
+// TestEntryTimeOutOfRange: a time that no record has room for is left out. The
+// journal's is an unsigned number, so none may turn into one before 1970.
+func TestEntryTimeOutOfRange(t *testing.T) {
+	b := newJB(false)
+	d := b.addData([]byte("MESSAGE=x"), 0)
+	var offs []uint64
+	for i, at := range []uint64{math.MaxUint64, 1 << 63, math.MaxInt64, 253402300800_000000, 253402300799_999999} {
+		offs = append(offs, b.addEntry(uint64(i+1), at, 1, []uint64{d}))
+	}
+	recs := decode(t, b.finish(b.addEntryArray(0, offs), uint64(len(offs)), 0))
+	if len(recs) != len(offs) {
+		t.Fatalf("%d entries", len(recs))
+	}
+	for i, rec := range recs {
+		if last := i == len(recs)-1; last != (rec["EventTime"] == "9999-12-31T23:59:59.999999Z") || !last && rec["EventTime"] != nil {
+			t.Errorf("entry %d at %v", i+1, rec["EventTime"])
+		}
+	}
+}
+
 func TestCompactJournal(t *testing.T) {
 	b := newJB(true)
 	d1 := b.addData([]byte("MESSAGE=compact mode entry"), 0)
@@ -246,8 +273,9 @@ func TestChainedEntryArrays(t *testing.T) {
 	d := b.addData([]byte("MESSAGE=x"), 0)
 	e1 := b.addEntry(1, 1, 1, []uint64{d})
 	e2 := b.addEntry(2, 2, 2, []uint64{d})
+	ea1 := b.addEntryArray(0, []uint64{e1})
 	ea2 := b.addEntryArray(0, []uint64{e2, 0}) // zero slots are skipped
-	ea1 := b.addEntryArray(ea2, []uint64{e1})
+	b.link(ea1, ea2)
 	img := b.finish(ea1, 2, 0)
 	if got := len(decode(t, img)); got != 2 {
 		t.Fatalf("chained arrays: %d entries", got)
@@ -362,4 +390,100 @@ func TestBinaryFieldHexed(t *testing.T) {
 	if recs[0]["Truncated"] == true {
 		t.Fatalf("binary value wrongly marked truncated: %v", recs[0])
 	}
+}
+
+// TestForgedJournalsEnd: a small file can name the same objects over and over.
+// What that costs stays in proportion to the file, and what was left out shows.
+func TestForgedJournalsEnd(t *testing.T) {
+	parse := func(img []byte) (recs int, out string, warnings []string) {
+		var buf bytes.Buffer
+		w := record.NewWriter(&buf)
+		n, err := parseEntries(bytes.NewReader(img), int64(len(img)), nil, w, func(format string, args ...interface{}) {
+			warnings = append(warnings, fmt.Sprintf(format, args...))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		return n, buf.String(), warnings
+	}
+
+	t.Run("an entry array that is its own next one", func(t *testing.T) {
+		b := newJB(false)
+		e := b.addEntry(1, 1, 1, []uint64{b.addData([]byte("MESSAGE=once"), 0)})
+		ea := b.addEntryArray(0, []uint64{e})
+		b.link(ea, ea)
+		n, _, warnings := parse(b.finish(ea, 1, 0))
+		if n != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], "goes back") {
+			t.Fatalf("%d entries, warnings %q", n, warnings)
+		}
+	})
+
+	t.Run("entries the arrays do not list", func(t *testing.T) {
+		b := newJB(false)
+		e := b.addEntry(1, 1, 1, []uint64{b.addData([]byte("MESSAGE=listed"), 0)})
+		n, _, warnings := parse(b.finish(b.addEntryArray(0, []uint64{e}), 5, 0))
+		if n != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], "counts 5 entries") {
+			t.Fatalf("%d entries, warnings %q", n, warnings)
+		}
+	})
+
+	// forged lists entries that name one value of the largest size in each field
+	forged := func(entries, fields int) []byte {
+		b := newJB(true)
+		big := b.addData(zstdPayload(t, "X="+strings.Repeat("a", maxDataPayload-2)), objFlagZSTD)
+		items := make([]uint64, fields)
+		for i := range items {
+			items[i] = big
+		}
+		offs := make([]uint64, entries)
+		for i := range offs {
+			offs[i] = b.addEntry(uint64(i+1), 1, 1, items)
+		}
+		return b.finish(b.addEntryArray(0, offs), uint64(entries), fCompressedZSTD)
+	}
+
+	t.Run("one value in every field of an entry", func(t *testing.T) {
+		img := forged(1, maxEntryItems)
+		j, err := openJournal(bytes.NewReader(img), int64(len(img)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.close()
+		var held int
+		err = j.entryOffsets(func(off uint64) error {
+			e, err := j.readEntry(off)
+			if err != nil {
+				return err
+			}
+			held = len(e.fields) * maxDataPayload
+			if !e.truncated {
+				t.Error("fields were left out and nothing says so")
+			}
+			return nil
+		})
+		if err != nil || held == 0 || held > maxEntryBytes+maxDataPayload {
+			t.Fatalf("%v: an entry of %d bytes", err, held)
+		}
+	})
+
+	t.Run("one value in every field of every entry", func(t *testing.T) {
+		img := forged(100, 64)
+		n, out, warnings := parse(img)
+		if n == 0 || len(out) > maxUnfold*len(img)+maxEntryBytes || len(warnings) != 1 || !strings.Contains(warnings[0], "unreadable") {
+			t.Fatalf("%d entries, %d bytes from a file of %d, warnings %q", n, len(out), len(img), warnings)
+		}
+	})
+
+	t.Run("more fields than an entry may have", func(t *testing.T) {
+		b := newJB(true)
+		items := make([]uint64, maxEntryItems+1)
+		for i := range items {
+			items[i] = b.addData([]byte("K=v"), 0)
+		}
+		e := b.addEntry(1, 1, 1, items)
+		if _, out, _ := parse(b.finish(b.addEntryArray(0, []uint64{e}), 1, 0)); !strings.Contains(out, `"Truncated":true`) {
+			t.Fatalf("a field was left out and nothing says so: %s", out)
+		}
+	})
 }

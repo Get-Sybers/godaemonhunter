@@ -21,7 +21,6 @@
 package launchd
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -38,6 +37,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/plist"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/proplist"
 )
 
 // jobRecord is one launchd job (RecordType launchd_job) or one override
@@ -139,22 +140,6 @@ func location(rel string) (kind, domain, owner string) {
 
 // ---- parsers ---------------------------------------------------------------
 
-func load(rd io.Reader) (map[string]any, error) {
-	b, err := io.ReadAll(io.LimitReader(rd, plist.MaxSize+1))
-	if err != nil {
-		return nil, err
-	}
-	v, err := plist.Decode(b)
-	if err != nil {
-		return nil, err
-	}
-	d := plist.Dict(v)
-	if d == nil {
-		return nil, fmt.Errorf("not a dictionary property list")
-	}
-	return d, nil
-}
-
 func boolPtr(v any) *bool {
 	if b, ok := plist.Bool(v); ok {
 		return &b
@@ -239,7 +224,7 @@ func parseJob(rd io.Reader, rel string, w *record.Writer) (int, error) {
 		}
 		return 1, nil
 	}
-	d, err := load(bytes.NewReader(b))
+	d, err := proplist.Decode(b)
 	if err != nil {
 		return 0, err
 	}
@@ -295,7 +280,7 @@ func parseJob(rd io.Reader, rel string, w *record.Writer) (int, error) {
 // parseOverrides emits one launchd_override row per label of a
 // disabled[.<uid>].plist: Disabled true/false as launchd recorded it.
 func parseOverrides(rd io.Reader, rel string, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}

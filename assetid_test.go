@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,11 @@ func TestSanitizeName(t *testing.T) {
 		if got := sanitizeName(in); got != want {
 			t.Errorf("sanitizeName(%q) = %q, want %q", in, got, want)
 		}
+	}
+	// two serials no file name has room for stay two names
+	long := strings.Repeat("S", 300)
+	one, other := sanitizeName(long+"1"), sanitizeName(long+"2")
+	if one == other || len(one)+len(".jsonl") > 255 {
+		t.Errorf("sanitizeName of two long serials: %q and %q", one, other)
 	}
 }

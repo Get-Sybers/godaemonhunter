@@ -43,12 +43,15 @@ Adding an OS, or tuning a path, is a data change — not a code change
   tree root or subdirectory alike — so a user-controlled artefact (a home's
   `.config/systemd/user`, `.bash_sessions`, …) cannot redirect the copy at `/`,
   `/proc` or another mount; the walk cannot loop or escape the live root. An
-  intermediate path symlink the OS resolves on its own is fine (a `/lib →
-  /usr/lib` root reaches a real `systemd/` and is walked).
-- **Regular files** are copied, deduped by `(device, inode)` so a file reached by
-  two paths (a `/lib → /usr/lib` usrmerge symlink, overlapping trees) is staged
-  once, and the original mtime is kept so a record's `SourceModified` is the
-  artefact's. An optional `MaxFile` cap skips oversized files.
+  intermediate path symlink the OS resolves on its own is fine as long as it
+  stays in the root (a `/lib → /usr/lib` root reaches a real `systemd/` and is
+  walked).
+- **Regular files** are copied, and the original mtime is kept so a record's
+  `SourceModified` is the artefact's. What a second tree reaches by another path
+  (a `/lib → /usr/lib` usrmerge symlink, overlapping trees) is staged once. A
+  file with several names — hard links, symlinks to it — is copied once and
+  staged under each, so no link hides the file it points to. An optional
+  `MaxFile` cap skips oversized files.
 - **`localtime`** symlinks are staged as their **target string**, because the
   zone name lives in the target, not the TZif content — exactly as an
   image-staged link presents it, so `gohost` reads the zone the same way.

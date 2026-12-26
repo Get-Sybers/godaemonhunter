@@ -12,7 +12,8 @@ ifupdown `interfaces` stanzas (+`interfaces.d`), systemd-networkd
 `.network`/`.netdev`/`.link` files, NetworkManager
 `system-connections/*.nmconnection` (id, type, uuid, SSID lifted; every
 other key kept verbatim, security material included — the shadow-crypt
-rule: evidence is extracted, judging it is byakugan's) — and persisted
+rule: evidence is extracted, judging it is byakugan's; an option set more
+than once has all its values, one on a line) — and persisted
 firewall state: iptables-save files (`rules.v4`/`rules.v6`,
 `sysconfig/iptables`) as chain and rule records, netplan YAML and
 `nftables.conf` captured verbatim (64KiB cap) so the evidence surfaces

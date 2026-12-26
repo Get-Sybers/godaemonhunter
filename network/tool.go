@@ -32,6 +32,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/discover"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/lines"
 )
 
 // netRecord is the one record shape; RecordType says which family a row is.
@@ -144,6 +146,24 @@ func parseHosts(rd io.Reader, w *record.Writer) (int, error) {
 	return emitted, sc.Err()
 }
 
+// maxName bounds a name that every rule or option below it repeats, a table's
+// or a section's. Real ones have some 30 bytes; with a long one the records
+// would grow with the square of the file.
+const maxName = 256
+
+// hashComment tells the lines of the formats whose comments start with "#".
+func hashComment(line string) bool { return strings.HasPrefix(line, "#") }
+
+// joined gives each option its values, one on a line. An option may be set more
+// than once: ifupdown runs every post-up, networkd takes every Address.
+func joined(options map[string][]string) map[string]string {
+	fields := make(map[string]string, len(options))
+	for k, values := range options {
+		fields[k] = strings.Join(values, "\n")
+	}
+	return fields
+}
+
 // parseResolv: one resolv_entry per directive line.
 func parseResolv(rd io.Reader, w *record.Writer) (int, error) {
 	sc := lineScanner(rd)
@@ -154,11 +174,12 @@ func parseResolv(rd io.Reader, w *record.Writer) (int, error) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		k, v, _ := strings.Cut(line, " ")
 		rec := &netRecord{Line: lineNo}
 		rec.RecordType = "resolv_entry"
-		rec.Directive = k
-		rec.Value = strings.TrimSpace(v)
+		rec.Directive = line
+		if i := strings.IndexAny(line, " \t"); i >= 0 {
+			rec.Directive, rec.Value = line[:i], strings.TrimSpace(line[i:])
+		}
 		if err := w.Write(rec); err != nil {
 			return emitted, err
 		}
@@ -177,14 +198,15 @@ func parseNsswitch(rd io.Reader, w *record.Writer) (int, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		db, rest, ok := strings.Cut(line, ":")
-		if !ok {
+		// white space or a colon ends the name: the C library does without the colon
+		i := strings.IndexAny(line, " \t:")
+		if i < 1 {
 			continue
 		}
 		rec := &netRecord{Line: lineNo}
 		rec.RecordType = "nsswitch_entry"
-		rec.Database = strings.TrimSpace(db)
-		rec.Sources = strings.Fields(rest)
+		rec.Database = line[:i]
+		rec.Sources = strings.Fields(strings.TrimLeft(line[i:], " \t:"))
 		if err := w.Write(rec); err != nil {
 			return emitted, err
 		}
@@ -195,26 +217,15 @@ func parseNsswitch(rd io.Reader, w *record.Writer) (int, error) {
 
 // parseTCPWrappers: one tcpwrappers_entry per rule (daemons : clients [: option]).
 func parseTCPWrappers(rd io.Reader, w *record.Writer) (int, error) {
-	sc := lineScanner(rd)
-	emitted, lineNo := 0, 0
-	pending := ""
+	sc := lines.Continued(rd, hashComment)
+	emitted := 0
 	for sc.Scan() {
-		lineNo++
-		line := strings.TrimRight(sc.Text(), "\r")
-		if pending != "" {
-			line = pending + " " + strings.TrimSpace(line)
-			pending = ""
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.HasSuffix(trimmed, "\\") {
-			pending = strings.TrimSpace(strings.TrimSuffix(trimmed, "\\"))
+		trimmed := sc.Text()
+		if trimmed == "" {
 			continue
 		}
 		parts := strings.SplitN(trimmed, ":", 3)
-		rec := &netRecord{Line: lineNo, Raw: trimmed}
+		rec := &netRecord{Line: sc.Line(), Raw: trimmed}
 		rec.RecordType = "tcpwrappers_entry"
 		if len(parts) >= 2 {
 			rec.Daemons = strings.TrimSpace(parts[0])
@@ -234,13 +245,15 @@ func parseTCPWrappers(rd io.Reader, w *record.Writer) (int, error) {
 // parseInterfaces: ifupdown stanzas — one interface_profile per `iface`,
 // with its indented option lines; auto/allow-hotplug recorded as directives.
 func parseInterfaces(rd io.Reader, w *record.Writer) (int, error) {
-	sc := lineScanner(rd)
-	emitted, lineNo := 0, 0
+	sc := lines.Continued(rd, hashComment)
+	emitted := 0
 	var cur *netRecord
+	var options map[string][]string
 	flush := func() error {
 		if cur == nil {
 			return nil
 		}
+		cur.Fields = joined(options)
 		err := w.Write(cur)
 		if err == nil {
 			emitted++
@@ -249,18 +262,16 @@ func parseInterfaces(rd io.Reader, w *record.Writer) (int, error) {
 		return err
 	}
 	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(strings.TrimRight(sc.Text(), "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
+		f := strings.Fields(sc.Text())
+		if len(f) == 0 {
 			continue
 		}
-		f := strings.Fields(line)
 		switch f[0] {
 		case "iface":
 			if err := flush(); err != nil {
 				return emitted, err
 			}
-			cur = &netRecord{Line: lineNo, Fields: map[string]string{}}
+			cur, options = &netRecord{Line: sc.Line()}, map[string][]string{}
 			cur.RecordType = "interface_profile"
 			if len(f) > 1 {
 				cur.Interface = f[1]
@@ -275,7 +286,7 @@ func parseInterfaces(rd io.Reader, w *record.Writer) (int, error) {
 			if err := flush(); err != nil {
 				return emitted, err
 			}
-			rec := &netRecord{Line: lineNo}
+			rec := &netRecord{Line: sc.Line()}
 			rec.RecordType = "interfaces_directive"
 			rec.Directive = f[0]
 			rec.Value = strings.Join(f[1:], " ")
@@ -285,7 +296,7 @@ func parseInterfaces(rd io.Reader, w *record.Writer) (int, error) {
 			emitted++
 		default:
 			if cur != nil && len(f) > 1 {
-				cur.Fields[f[0]] = strings.Join(f[1:], " ")
+				options[f[0]] = append(options[f[0]], strings.Join(f[1:], " "))
 			}
 		}
 	}
@@ -299,18 +310,22 @@ func parseInterfaces(rd io.Reader, w *record.Writer) (int, error) {
 // NetworkManager .nmconnection files: one record per file, sections
 // flattened to "Section.Key" in Fields, the identity keys lifted.
 func parseINIProfile(rd io.Reader, family string, w *record.Writer) (int, error) {
-	sc := lineScanner(rd)
-	rec := &netRecord{Fields: map[string]string{}}
+	comment := func(line string) bool { return hashComment(line) || strings.HasPrefix(line, ";") }
+	sc := lines.New(rd)
+	if family == "networkd" { // read by systemd, the way it reads units
+		sc = lines.Continued(rd, comment)
+	}
+	rec, options := &netRecord{}, map[string][]string{}
 	rec.RecordType = family + "_profile"
 	section := ""
 	saw := false
 	for sc.Scan() {
-		line := strings.TrimSpace(strings.TrimRight(sc.Text(), "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		line := sc.Text()
+		if line == "" || comment(line) {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = line[1 : len(line)-1]
+			section = line[1:min(len(line)-1, 1+maxName)]
 			saw = true
 			continue
 		}
@@ -332,7 +347,7 @@ func parseINIProfile(rd io.Reader, family string, w *record.Writer) (int, error)
 		case "match.name":
 			rec.Interface = v
 		default:
-			rec.Fields[section+"."+k] = v
+			options[section+"."+k] = append(options[section+"."+k], v)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -341,9 +356,7 @@ func parseINIProfile(rd io.Reader, family string, w *record.Writer) (int, error)
 	if !saw {
 		return 0, fmt.Errorf("no [Section] headers: not a %s profile", family)
 	}
-	if len(rec.Fields) == 0 {
-		rec.Fields = nil
-	}
+	rec.Fields = joined(options)
 	if err := w.Write(rec); err != nil {
 		return 0, err
 	}
@@ -365,7 +378,7 @@ func parseIptables(rd io.Reader, w *record.Writer) (int, error) {
 		rec := &netRecord{Line: lineNo, Table: table}
 		switch {
 		case strings.HasPrefix(line, "*"):
-			table = line[1:]
+			table = line[1:min(len(line), 1+maxName)]
 			continue
 		case strings.HasPrefix(line, ":"):
 			f := strings.Fields(line[1:])

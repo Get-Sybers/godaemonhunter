@@ -3,6 +3,8 @@ package users
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -116,6 +118,88 @@ func TestSSHFiles(t *testing.T) {
 	}
 	if recs[2]["MatchContext"] != "User git" {
 		t.Fatalf("match context: %v", recs[2])
+	}
+}
+
+// TestShortTableLines: the C library takes these lines (checked with fgetpwent,
+// fgetspent and fgetgrent of glibc 2.41), so an account in one is an account.
+func TestShortTableLines(t *testing.T) {
+	cases := map[string]struct {
+		family, line string
+		want         map[string]any // nil: no entry
+	}{
+		"an account that ends behind the gid": {"passwd", "mallory:x:0:0", map[string]any{"Username": "mallory", "UID": 0.0, "GID": 0.0}},
+		"a shell with a colon":                {"passwd", "m:x:0:0:g:/root:/bin/sh:x", map[string]any{"HomeDir": "/root", "Shell": "/bin/sh:x"}},
+		"every account of a NIS server":       {"passwd", "+", map[string]any{"Username": "+"}},
+		"an account without a gid":            {"passwd", "m:x:0", nil},
+		"an account with a word for a uid":    {"passwd", "m:x:a:0", nil},
+		"the old shadow form":                 {"shadow", "m:hash:1:2:3", map[string]any{"PasswordCrypt": "hash", "MaxDays": 3.0}},
+		"a shadow line of ten fields":         {"shadow", "m:hash:1:2:3:4:5:6:7:8", nil},
+		"a group without members":             {"group", "wheel:x:0", map[string]any{"GroupName": "wheel", "GID": 0.0}},
+		"a member with a colon":               {"group", "wheel:x:0:a:b,c", map[string]any{"Members": []any{"a:b", "c"}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if c.want == nil {
+				if _, err := parseFile(strings.NewReader(c.line), c.family, record.NewWriter(io.Discard), func(string, ...interface{}) {}); err == nil {
+					t.Fatal("taken for an entry")
+				}
+				return
+			}
+			rec := parse(t, c.family, c.line)[0]
+			for k, want := range c.want {
+				if !reflect.DeepEqual(rec[k], want) {
+					t.Errorf("%s: %v, want %v", k, rec[k], want)
+				}
+			}
+		})
+	}
+}
+
+// TestSSHDKeyword: these all set the same for sshd (checked with sshd -T).
+func TestSSHDKeyword(t *testing.T) {
+	for _, line := range []string{
+		"PermitRootLogin yes", "PermitRootLogin\tyes", "PermitRootLogin=yes", "PermitRootLogin = yes",
+		"=PermitRootLogin yes", `"PermitRootLogin" yes`, "# note \\\nPermitRootLogin yes",
+	} {
+		recs := parse(t, "sshd_config", line+"\n")
+		if len(recs) != 1 || recs[0]["Keyword"] != "PermitRootLogin" || recs[0]["Value"] != "yes" {
+			t.Errorf("%q: %v", line, recs)
+		}
+	}
+}
+
+// TestSudoersHidesNothing: sudo acts on each of these rules.
+func TestSudoersHidesNothing(t *testing.T) {
+	for name, text := range map[string]string{
+		"behind a comment that ends in a backslash": "# note \\\nmallory ALL=(ALL) ALL\n",
+		"the last line ends in a backslash":         "mallory ALL=(ALL) ALL \\",
+		"a user id is not a comment":                "#1000 ALL=(ALL) ALL\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			recs := parse(t, "sudoers", text)
+			if len(recs) != 1 || recs[0]["RecordType"] != "sudoers_rule" || recs[0]["RunAs"] != "ALL" {
+				t.Fatalf("%v", recs)
+			}
+		})
+	}
+}
+
+// TestSudoersTagsEnd: a line of nothing but tags took half an hour a megabyte.
+func TestSudoersTagsEnd(t *testing.T) {
+	const tags = 200_000
+	recs := parse(t, "sudoers", "a ALL="+strings.Repeat("EXEC:", tags)+"x\n")
+	if got := recs[0]["Tags"].([]any); len(got) != tags {
+		t.Fatalf("%d tags, want %d", len(got), tags)
+	}
+}
+
+// TestLongMatchLine: a Match line is not repeated whole in every directive below.
+func TestLongMatchLine(t *testing.T) {
+	long := "User " + strings.Repeat("u", 100_000)
+	recs := parse(t, "sshd_config", "Match "+long+"\n"+strings.Repeat("Banner x\n", 1000))
+	if recs[0]["Value"] != long || recs[1]["MatchContext"] != long[:maxContext] {
+		t.Fatalf("Match %.40q, below it %.40q", recs[0]["Value"], recs[1]["MatchContext"])
 	}
 }
 

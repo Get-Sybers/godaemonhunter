@@ -200,7 +200,7 @@ func Stage(opt Options) (Result, error) {
 
 	s := &stager{
 		root: opt.Root, realRoot: realRoot, scratch: scratch, max: opt.MaxFile,
-		logf: opt.Logf, enc: enc, seen: map[[2]uint64]bool{},
+		logf: opt.Logf, enc: enc, seen: map[string]bool{}, copies: map[[2]uint64]string{},
 	}
 	// a manifest-level metadata row: records whose per-file row does not say
 	// otherwise are marked as coming from the live volume.
@@ -226,7 +226,8 @@ type stager struct {
 	max      int64
 	logf     func(string, ...any)
 	enc      *json.Encoder
-	seen     map[[2]uint64]bool // (dev,inode) already staged — usrmerge/overlap dedup
+	seen     map[string]bool      // real paths already staged — usrmerge/overlap dedup
+	copies   map[[2]uint64]string // (dev,inode) -> its copy, for the file's other names
 	files    int
 	bytes    int64
 	skipped  int
@@ -245,9 +246,9 @@ func (s *stager) log(format string, args ...any) {
 // walked, whether it is a tree root or an entry inside one, so a
 // user-controlled artefact (a home's .config/systemd/user, .bash_sessions, …)
 // cannot redirect the collection at /, /proc or another mount. An intermediate
-// path symlink the OS resolves on its own is fine: a /lib -> /usr/lib root
-// reaches a real systemd/ directory and is walked, deduped by inode against
-// usr/lib/systemd.
+// path symlink the OS resolves on its own is fine as long as it stays in the
+// root: a /lib -> /usr/lib root reaches a real systemd/ directory and is walked,
+// deduped by its real path against usr/lib/systemd.
 func (s *stager) copyTree(rel string) {
 	src := filepath.Join(s.root, filepath.FromSlash(rel))
 	li, err := os.Lstat(src)
@@ -255,12 +256,21 @@ func (s *stager) copyTree(rel string) {
 		s.log("skip %s: %v", rel, err)
 		return
 	}
-	switch {
-	case li.Mode()&fs.ModeSymlink != 0:
+	if li.Mode()&fs.ModeSymlink != 0 {
 		s.stageSymlink(rel, src)
 		return
-	case !li.IsDir():
-		s.copyRegular(rel, src, li)
+	}
+	place, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		s.log("skip %s: %v", rel, err)
+		return
+	}
+	if s.realRoot != "" && !withinRoot(s.realRoot, place) {
+		s.log("skip %s: %s escapes the live root", rel, place)
+		return
+	}
+	if !li.IsDir() {
+		s.stageEntry(rel, src, place, li.Mode().Type())
 		return
 	}
 	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, werr error) error {
@@ -271,15 +281,11 @@ func (s *stager) copyTree(rel string) {
 		if d.IsDir() {
 			return nil
 		}
-		childRel := rel
-		if p != src {
-			sub, rerr := filepath.Rel(src, p)
-			if rerr != nil {
-				return nil
-			}
-			childRel = path.Join(rel, filepath.ToSlash(sub))
+		sub, rerr := filepath.Rel(src, p)
+		if rerr != nil {
+			return nil
 		}
-		s.stageEntry(childRel, p, d.Type())
+		s.stageEntry(path.Join(rel, filepath.ToSlash(sub)), p, filepath.Join(place, sub), d.Type())
 		return nil
 	})
 }
@@ -312,13 +318,16 @@ func (s *stager) collectHomes(h Homes) {
 	}
 }
 
-// stageEntry stages one walked entry by its lstat type: a symlink specially, a
-// regular file by copying it, everything else (socket, device, fifo) skipped.
-func (s *stager) stageEntry(rel, src string, typ fs.FileMode) {
+// stageEntry stages one entry by its lstat type: a symlink specially, a regular
+// file by copying it, everything else (socket, device, fifo) skipped. place is
+// where the entry really is: what a second tree root reaches again (a /lib ->
+// /usr/lib usrmerge symlink, overlapping trees) is staged once.
+func (s *stager) stageEntry(rel, src, place string, typ fs.FileMode) {
 	switch {
 	case typ&fs.ModeSymlink != 0:
 		s.stageSymlink(rel, src)
-	case typ.IsRegular():
+	case typ.IsRegular() && !s.seen[place]:
+		s.seen[place] = true
 		if fi, err := os.Lstat(src); err == nil {
 			s.copyRegular(rel, src, fi)
 		}
@@ -365,22 +374,28 @@ func (s *stager) stageSymlink(rel, src string) {
 	s.copyRegular(rel, resolved, fi)
 }
 
-// copyRegular copies one file into the stage, deduped by (dev,inode) so a file
-// reached by two paths (a /lib -> /usr/lib usrmerge symlink, overlapping trees)
-// is staged once, and capped by MaxFile when set. The original mtime is kept so
-// the record's SourceModified is the artefact's, not the copy's.
+// copyRegular copies one file into the stage, capped by MaxFile when set. The
+// original mtime is kept so the record's SourceModified is the artefact's, not
+// the copy's. A file with several names, by a hard link or a symlink to it, is
+// copied once and staged under each: were it staged under the first alone, a
+// link would hide what it points to from the parsers.
 func (s *stager) copyRegular(rel, src string, fi fs.FileInfo) {
 	dev, ino, keyed := statKey(fi)
-	if keyed {
-		k := [2]uint64{dev, ino}
-		if s.seen[k] {
-			return
-		}
-		s.seen[k] = true
-	}
 	if s.max > 0 && fi.Size() > s.max {
 		s.log("skip %s: %d bytes over cap %d", rel, fi.Size(), s.max)
 		s.skipped++
+		return
+	}
+	dst := filepath.Join(s.scratch, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		s.log("skip %s: %v", rel, err)
+		s.skipped++
+		return
+	}
+	id := [2]uint64{dev, ino}
+	if first := s.copies[id]; first != "" && os.Link(first, dst) == nil {
+		s.row(rel, ino)
+		s.files++
 		return
 	}
 	in, err := os.Open(src)
@@ -390,12 +405,6 @@ func (s *stager) copyRegular(rel, src string, fi fs.FileInfo) {
 		return
 	}
 	defer in.Close()
-	dst := filepath.Join(s.scratch, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		s.log("skip %s: %v", rel, err)
-		s.skipped++
-		return
-	}
 	out, err := os.Create(dst)
 	if err != nil {
 		s.log("skip %s: %v", rel, err)
@@ -411,6 +420,9 @@ func (s *stager) copyRegular(rel, src string, fi fs.FileInfo) {
 		return
 	}
 	_ = os.Chtimes(dst, time.Time{}, fi.ModTime())
+	if keyed {
+		s.copies[id] = dst
+	}
 	s.row(rel, ino)
 	s.files++
 	s.bytes += n

@@ -7,7 +7,7 @@ rule-2 provenance stamping come from the module, not a copied `batch.go`.
 Finds `etc/crontab`, `cron.d/` fragments, run-parts membership
 (`cron.hourly` … `cron.monthly`), user spool crontabs (Debian
 `crontabs/<user>` and RH `cron/<user>` layouts), `anacrontab` and at
-spool jobs. Schedules are recorded verbatim (five-field and `@keyword`
+spool jobs of every queue. Schedules are recorded verbatim (five-field and `@keyword`
 forms); the user column only where the format carries one — a spool file's
 owner is its filename, recorded as `SpoolOwner`. At jobs capture the
 `# atrun uid= gid=` header and the script body to 64KiB. Next-run

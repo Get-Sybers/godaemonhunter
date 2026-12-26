@@ -6,6 +6,106 @@ All notable changes are documented here, following
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+**Run it again over the hosts you have.** Records were missing or wrong for ordinary hosts:
+commands in the audit log, accounts and sudoers rules in unusual but valid forms, network
+settings given more than once, and every login on a 64-bit ARM host. And one file could end
+the run, or keep the files of another host from being looked at.
+
+### Added
+
+- **The login records of 64-bit ARM hosts.** They are 400 bytes long there, not 384. Of a
+  `wtmp` with 20 logins one came out, dated 1970, and nothing said so. The file itself tells
+  which it is; one that is neither is an error.
+- **Fuzz tests**, 27 of them: for every parser, the reading of property lists, the live collection
+  and the file name made of an image's identity. Each says what holds for any input: the parser
+  ends, what it writes stays in proportion to its input, the same input gives the same records, and
+  the records say what the file says. What they found, and what came up beside them, is under
+  *Fixed*.
+- `gounit` records `OnActiveSec` and `OnUnitInactiveSec` of a timer, the first being what
+  `systemd-run --on-active` writes, and `ExecStopPre` of a socket.
+- **The practices of the [OpenSSF](https://openssf.org/).** Its Scorecard runs every
+  week and shows what it finds under *Security, Code scanning*. `SECURITY.md` says by
+  when a report is answered, and GitHub's form for a private report is switched on. The
+  scan reads a clone, because GitHub's archive of this repository leaves out `.github/`.
+
+### Changed
+
+- **A run is `partial` (exit 3) when any file of it could not be read**, as the README says. It
+  said `ok` and exited 0 when every file of one parser failed.
+- **An image of which gomount cannot read every artefact is not given up.** The parsers run on
+  the rest, `failures` names the image, and the run is `partial`.
+- gopinfo is v0.8.1 (was v0.7.1). CI calls BalrogsGate v0.7.0 (was v0.5.0).
+
+### Fixed
+
+- **Two images or files whose names fold to one hid each other.** `a b.E01` and `a_b.E01` were
+  one host, and `com evil.plist` kept `com_evil.plist` from being read: the second counted as
+  done. Each has a hash behind its name now, the same one when `IMAGE` selects it alone.
+- A host name of any length went onto every record: an `/etc/hostname` of 60 KB made 116 MB out
+  of 68 KB of log. It has 255 bytes at most there.
+
+Files that crashed the tool, kept it busy without end or filled its memory or the disk:
+
+- A binary property list of 41 bytes crashed `golaunchd`, `gomachost` and `gomacusers`, and with
+  them the whole run: its offset table lay beyond any file. It is an error now, for that file
+  alone.
+- A property list of 371 bytes that refers to one string from many places unfolded to 154 MB in
+  the records. One that unfolds more than 1 MiB beyond 32 times its size is an error.
+- `gojournal`: a journal of 1.3 KB whose entry array names itself as the next one gave two million
+  records. An array has to lie behind the one before, as systemd demands. One entry could take 1 GB
+  of memory from a journal of 17 KB: an entry's values now end at 16 MiB and those of all entries
+  at 1,024 times the file, and an entry that was cut says `Truncated`.
+- `goauditd`: an `EXECVE` record with a large `argc` never ended, and one event of long lines, some
+  400 KB as a gzip file, took 1.9 GB of memory.
+- `gofsevents` read a log into memory whole: a gzip file of 600 KB took 1.4 GB. It is read as a
+  stream.
+- `gounit`, `gousers` and `gonetwork`: reading a line continued over many others, or a sudoers line
+  with many tags, took time by the square of its length, half an hour for a megabyte of tags.
+- `gonetwork` and `gousers` repeated a section, a table or a `Match` line of any length in
+  everything below it: a `.network` file of 68 KB took 850 MB of memory.
+- The live collection waited for ever on a FIFO in the place of a history or another collected
+  file.
+- A disk serial of more than 249 characters in an image lost all its Layer 2 records: no file can
+  have such a name. A long one is cut and ends in a hash.
+
+Evidence that did not show, or showed wrong:
+
+- **The live collection staged a file under the first of its names only.** After
+  `ln -s passwd /etc/aaa` the accounts were missing from the result, and an enabled unit was found
+  under `*.wants/` and not where it lies. A file is staged under each of its names.
+- The live collection followed a home directory that is a link out of `LIVE_ROOT`, and `gotrash`
+  and `gohost` a link in the evidence, to files of the machine the tool runs on.
+- `goauditd` dropped every argument of a command that the kernel writes in pieces, and all behind
+  the first record of a long command line. An argument of one blank came out as `20`.
+- `gousers` skipped a `passwd`, `shadow` or `group` line with fewer fields than usual, or with a
+  colon in the last, and the lines `+` and `+@group`. The C library takes them: `x::0:0` is an
+  account.
+- `gousers` lost a sudoers rule at the end of the file with a backslash behind it, one below a
+  comment that ends in a backslash, and rules for a user id (`#1000`), which it took for comments.
+- `gousers` knew an `sshd_config` keyword only with a blank behind it, not with a tab, a `=` or in
+  quotes, and lost the line below a comment that ends in a backslash.
+- `gousers` lost an `authorized_keys` line with an escaped quote in its options.
+- `gounit` lost the rest of a command behind a comment within a continued line, a directive at the
+  end of the file with a backslash behind it, the line below one that ends in an escaped backslash,
+  and the `Exec*` lines of sockets.
+- `gonetwork` kept only the last value of an option set more than once, such as `post-up` or
+  `Address`: `Fields` has all of them, one on a line. It reads continued lines in `interfaces` and
+  in systemd-networkd files, a tab in `resolv.conf` and `nsswitch.conf` lines without a colon.
+- `goctl` took a comment behind a library in `ld.so.preload`, or behind a path in `ld.so.conf`, for
+  part of it, and an `include` with a tab for a path. It reads continued lines in `modprobe.d`.
+- `gocron` found `at` jobs of queue `a` only, not those of `batch` or `at -q`, wrote the owner of a
+  crontab in lower case, and could repeat the user in the command.
+- `gotrash` took the last `Path` and `DeletionDate` of a file. The first counts, says the XDG
+  specification.
+- `gojournal` said nothing when the entry arrays list fewer entries than the header counts, or when
+  an entry has more fields than it reads.
+- `gofsevents` gave nothing for a log whose gzip file was cut short. It gives the records in front
+  of the cut.
+- A time beyond the year 9999 came out as `292277026596-12-04T15:30:07.000000Z`, which no reader of
+  the records' time layout takes. Such an `EventTime` is left out.
+
 ## [0.4.3] - 2026-12-26
 
 ### Added

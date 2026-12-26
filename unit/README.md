@@ -8,7 +8,8 @@ Finds unit files (`.service`, `.timer`, `.socket`, `.mount`,
 `.automount`, `.path`, `.target`, `.slice`, `.swap`) and their
 drop-in fragments (`<unit>.d/*.conf`) across `etc/`, `run/`,
 `usr/lib|lib/` and per-user systemd directories. One record per file:
-every `Exec*` line in order (empty-assignment reset honoured), `User`,
+every `Exec*` line in order (empty-assignment reset honoured; those of a
+socket too), `User`,
 timer schedule verbatim, `[Install]` targets as declared, Condition/Assert
 lines, and `Scope` — where the file sat (vendor/admin/runtime/user), a
 location fact that makes an `/etc` override of a vendor unit stand out.

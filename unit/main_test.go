@@ -89,6 +89,14 @@ func TestTimerAndReset(t *testing.T) {
 	}
 }
 
+// The timer `systemd-run --on-active=60 command` leaves in run/systemd/transient.
+func TestTransientTimer(t *testing.T) {
+	m := parse(t, "run/systemd/transient/run-r1.timer", "[Timer]\nOnActiveSec=\nOnActiveSec=1min\nOnUnitInactiveSec=2min\nRemainAfterElapse=no\n")
+	if m["OnActiveSec"] != "1min" || m["OnUnitInactiveSec"] != "2min" || m["Scope"] != "runtime" {
+		t.Fatalf("timer: %v", m)
+	}
+}
+
 func TestDropin(t *testing.T) {
 	m := parse(t, "etc/systemd/system/sshd.service.d/override.conf",
 		"[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -o LogLevel=QUIET\n")
@@ -107,6 +115,24 @@ func TestUserScopeAndGarbage(t *testing.T) {
 	w := record.NewWriter(&buf)
 	if _, err := parseUnit(strings.NewReader("not a unit file at all\n"), rec, w); err == nil {
 		t.Fatal("garbage accepted")
+	}
+}
+
+// TestNothingHides: systemd runs /bin/evil from each of these units.
+func TestNothingHides(t *testing.T) {
+	for name, c := range map[string]struct{ rel, text, key string }{
+		"behind a comment in a continued line": {"etc/systemd/system/x.service", "[Service]\nExecStart=/bin/sh -c \\\n# note\n  /bin/evil\n", "ExecStart"},
+		"continued to the end of the file":     {"etc/systemd/system/x.service", "[Service]\nExecStart=/bin/evil \\", "ExecStart"},
+		"behind an escaped backslash":          {"etc/systemd/system/x.service", "[Service]\nExecStartPre=/bin/a \\\\\nExecStart=/bin/evil\n", "ExecStart"},
+		"when a socket starts":                 {"etc/systemd/system/x.socket", "[Socket]\nExecStartPre=/bin/evil\n", "ExecStartPre"},
+		"when a socket stops":                  {"etc/systemd/system/x.socket", "[Socket]\nExecStopPre=/bin/evil\n", "ExecStopPre"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := parse(t, c.rel, c.text)
+			if got, _ := m[c.key].([]any); len(got) != 1 || !strings.Contains(got[0].(string), "/bin/evil") {
+				t.Errorf("%s: %v", c.key, m)
+			}
+		})
 	}
 }
 

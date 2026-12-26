@@ -67,8 +67,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Get-Sybers/gopinfo/diskimage"
-
 	"github.com/Get-Sybers/gopinfo"
 	"github.com/Get-Sybers/gopinfo/batch"
 	"github.com/Get-Sybers/gopinfo/toolkit"
@@ -249,7 +247,7 @@ type huntSummary struct {
 	Collections  []string        `json:"collections,omitempty"` // the UAC collections among them
 	Live         string          `json:"live,omitempty"`        // the live host run on, by item name
 	Subtools     []batch.Summary `json:"subtools"`
-	Failures     []batch.Failure `json:"failures,omitempty"` // an image that could not be read
+	Failures     []batch.Failure `json:"failures,omitempty"` // an image that could not be read, or not all of it
 	Exit         int             `json:"exit"`
 	Started      string          `json:"started"`
 	DurationS    float64         `json:"duration_s"`
@@ -272,21 +270,41 @@ func runSubOnImage(s sub, selected string, getenv func(string) string, stdout io
 	if err != nil {
 		return configErrorSummary(s.name, err, stdout)
 	}
-	scratch, err := materialiseImage(getenv, work, images[0], imageSets)
+	image := images[0]
+	name := itemNames(in, images)[image]
+	scratch, missed, err := materialiseImage(getenv, work, name, image, imageSets)
 	if err != nil {
 		return configErrorSummary(s.name, err, stdout)
 	}
 	defer os.RemoveAll(scratch)
+	var line bytes.Buffer
+	var code int
 	if s.layer != 2 {
 		// Layer 1 builds the knowledge store — per-item, never flattened
 		shim := shimEnv(s.tool, getenv, map[string]string{
-			"INPUT_DIR": scratch, "OUT_DIR": filepath.Join(out, diskimage.ImageItemName(in, images[0])), "IMAGE": "",
+			"INPUT_DIR": scratch, "OUT_DIR": filepath.Join(out, name), "IMAGE": "",
 		})
-		return batch.Run(s.tool, batch.Options{Version: version, Contract: contractYML}, shim, stdout)
+		code = batch.Run(s.tool, batch.Options{Version: version, Contract: contractYML}, shim, &line)
+	} else {
+		code = runFlat(s.tool, batch.Options{Version: version, Contract: contractYML}, getenv,
+			map[string]string{"INPUT_DIR": scratch, "IMAGE": ""},
+			out, work, scratch, name, map[string]bool{}, &line)
 	}
-	return runFlat(s.tool, batch.Options{Version: version, Contract: contractYML}, getenv,
-		map[string]string{"INPUT_DIR": scratch, "IMAGE": ""},
-		out, work, scratch, diskimage.ImageItemName(in, images[0]), map[string]bool{}, stdout)
+	var sum batch.Summary
+	if missed == "" || json.Unmarshal(line.Bytes(), &sum) != nil {
+		_, _ = stdout.Write(line.Bytes())
+		return code
+	}
+	// what is missing of the image may be this parser's: the run is partial
+	sum.Failed++
+	sum.Failures = append(sum.Failures, batch.Failure{Item: image, Error: missed})
+	if code != 2 {
+		sum.Status, sum.Exit = "partial", 3
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(&sum)
+	return sum.Exit
 }
 
 // runSubOnLive is one parser's batch mode on the live host: livecollect stages
@@ -513,14 +531,20 @@ func runHunt(getenv func(string) string, stdout io.Writer, words []string) int {
 			// the UAC collections beside the disk images (imageitem.go)
 			images = append(images, discoverCollections(getenv, in, work)...)
 		}
+		names := itemNames(in, images)
 		for _, img := range images {
-			host := diskimage.ImageItemName(in, img)
-			scratch, err := materialiseImage(getenv, work, img, imageSets)
+			host := names[img]
+			scratch, missed, err := materialiseImage(getenv, work, host, img, imageSets)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "godaemonhunter: %s: %v\n", host, err)
+				missed = err.Error()
+			}
+			if missed != "" {
 				sum.Failed++
-				sum.Failures = append(sum.Failures, batch.Failure{Item: img, Error: err.Error()})
+				sum.Failures = append(sum.Failures, batch.Failure{Item: img, Error: missed})
 				sawPartial = true
+			}
+			if err != nil {
 				continue
 			}
 			sum.Images = append(sum.Images, host)
@@ -572,13 +596,13 @@ func runHunt(getenv func(string) string, stdout io.Writer, words []string) int {
 			sum.Failed += ss.Failed
 			sum.Records += ss.Records
 			switch code {
-			case 0:
+			case 0, 3:
 				sawOK = true
 			case 2:
 				sawConfig = true
-			case 3:
+			}
+			if ss.Failed > 0 { // the code of a parser is 1 when all its files failed
 				sawPartial = true
-				sawOK = true
 			}
 		}
 		if p.scratch != "" {

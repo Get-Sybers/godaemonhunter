@@ -48,6 +48,8 @@ const (
 const (
 	maxDataPayload   = 256 * 1024 // per DATA object, compressed or not
 	maxEntryItems    = 4096       // fields per entry
+	maxEntryBytes    = 16 << 20   // field bytes per entry
+	maxUnfold        = 1024       // bytes of all entries, as a multiple of the file: entries share their values
 	maxArrayChain    = 1 << 20    // ENTRY_ARRAY chain links
 	maxEntriesPerRun = 50_000_000 // absolute entry cap per file
 )
@@ -63,10 +65,11 @@ type journalHeader struct {
 }
 
 type journalFile struct {
-	r    io.ReaderAt
-	size int64
-	hdr  journalHeader
-	zstd *zstd.Decoder
+	r        io.ReaderAt
+	size     int64
+	hdr      journalHeader
+	zstd     *zstd.Decoder
+	unfolded uint64 // bytes of entries and their fields read so far
 }
 
 // openJournal validates the header of a journal held in r.
@@ -129,6 +132,9 @@ func (j *journalFile) objectHeader(off uint64) (typ, flags byte, payload uint64,
 	return b[0], b[1], size - 16, nil
 }
 
+// spent reports whether the entries took more than maxUnfold allows them.
+func (j *journalFile) spent() bool { return j.unfolded/maxUnfold > uint64(j.size) }
+
 // entry is one decoded journal entry.
 type entry struct {
 	seqnum    uint64
@@ -188,6 +194,10 @@ func (j *journalFile) entryOffsets(fn func(off uint64) error) error {
 				return err
 			}
 		}
+		// a journal is only appended to: the next array lies behind this one
+		if next != 0 && next < arr+16+payload {
+			return fmt.Errorf("entry array at %#x goes back to %#x", arr, next)
+		}
 		arr = next
 	}
 	return nil
@@ -205,10 +215,14 @@ func (j *journalFile) readEntry(off uint64) (*entry, error) {
 	if payload > maxDataPayload*64 {
 		return nil, fmt.Errorf("entry at %#x payload %d", off, payload)
 	}
+	if j.spent() {
+		return nil, fmt.Errorf("entry at %#x: the entries unfold to over %d times the file", off, maxUnfold)
+	}
 	b, err := j.readAt(off+16, int(payload))
 	if err != nil {
 		return nil, err
 	}
+	j.unfolded += payload
 	le := binary.LittleEndian
 	e := &entry{
 		seqnum:    le.Uint64(b[0:8]),
@@ -221,8 +235,8 @@ func (j *journalFile) readEntry(off uint64) (*entry, error) {
 	if j.hdr.compact {
 		step = 4 // {object_offset u32}
 	}
-	n := 0
-	for i := 0; i+step <= len(items) && n < maxEntryItems; i += step {
+	n, held := 0, 0
+	for i := 0; i+step <= len(items); i += step {
 		var doff uint64
 		if j.hdr.compact {
 			doff = uint64(le.Uint32(items[i : i+4]))
@@ -232,12 +246,17 @@ func (j *journalFile) readEntry(off uint64) (*entry, error) {
 		if doff == 0 {
 			continue
 		}
+		if n == maxEntryItems || held > maxEntryBytes || j.spent() {
+			e.truncated = true
+			break
+		}
 		n++
 		data, err := j.readData(doff)
 		if err != nil {
 			e.truncated = true
 			continue // a dirty tail or an over-cap value: keep what is readable
 		}
+		held += len(data)
 		e.fields = append(e.fields, data)
 	}
 	return e, nil
@@ -270,6 +289,17 @@ func (j *journalFile) readData(off uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	out, err := j.unpack(off, flags, raw)
+	j.unfolded += uint64(len(out)) // the work is done, error or not
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// unpack decompresses the payload of the DATA object at off as flagged. What
+// it made in front of an error comes back beside it.
+func (j *journalFile) unpack(off uint64, flags byte, raw []byte) ([]byte, error) {
 	switch {
 	case flags&objFlagXZ != 0:
 		zr, err := xz.NewReader(bytes.NewReader(raw))
@@ -278,13 +308,10 @@ func (j *journalFile) readData(off uint64) ([]byte, error) {
 		}
 		// One byte past the cap distinguishes over-cap from exactly-cap.
 		out, err := io.ReadAll(io.LimitReader(zr, maxDataPayload+1))
-		if err != nil {
-			return nil, err
+		if err == nil && len(out) > maxDataPayload {
+			err = fmt.Errorf("xz data at %#x: decompressed over cap", off)
 		}
-		if len(out) > maxDataPayload {
-			return nil, fmt.Errorf("xz data at %#x: decompressed over cap", off)
-		}
-		return out, nil
+		return out, err
 	case flags&objFlagLZ4 != 0:
 		if len(raw) < 8 {
 			return nil, fmt.Errorf("bad lz4 payload")
@@ -296,7 +323,7 @@ func (j *journalFile) readData(off uint64) ([]byte, error) {
 		out := make([]byte, usize)
 		m, err := lz4.UncompressBlock(raw[8:], out)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		return out[:m], nil
 	case flags&objFlagZSTD != 0:

@@ -93,6 +93,11 @@ func TestFamily(t *testing.T) {
 		"var/spool/cron/bob":                 {"spool", "bob"},
 		"var/spool/at/a00001019ff488":        {"at", ""},
 		"var/spool/cron/atjobs/a00002019ff4": {"at", ""},
+		"var/spool/cron/atjobs/b00002019ff4": {"at", ""}, // batch
+		"private/var/at/jobs/Z00001019ff488": {"at", ""}, // at -q Z
+		"var/spool/cron/atjobs/=00002019ff4": {"at", ""}, // running
+		"var/spool/cron/atjobs/.SEQ":         {"", ""},
+		"var/spool/cron/crontabs/Alice":      {"spool", "Alice"},
 		"etc/anacrontab":                     {"anacron", ""},
 		"etc/passwd":                         {"", ""},
 		"var/log/cron":                       {"", ""},

@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Get-Sybers/gopinfo/record"
+	"github.com/Get-Sybers/gopinfo/toolkit"
 )
 
 // assetID resolves the evidence-asset identity that names an item's flat output
@@ -41,9 +43,13 @@ func manifestAssetID(root string) string {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
+	return readAssetID(f)
+}
 
+// readAssetID is the strongest identity in the metadata rows of a manifest.
+func readAssetID(rd io.Reader) string {
 	var serial, guid, sha string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -88,7 +94,8 @@ func manifestStr(raw map[string]any, k string) string {
 // volume GUID's braces, a serial's spaces and any separator collapse to '_',
 // and the dots of an image item name (disk.E01) are kept so the fallback reads
 // naturally. An empty or fully-stripped id yields "unknown" so a run never
-// writes to a bare ".jsonl".
+// writes to a bare ".jsonl". A serial is what the image says, of any length: a
+// long one is cut and ends in a hash, or no file could have its name.
 func sanitizeName(s string) string {
 	s = strings.TrimSpace(s)
 	var b strings.Builder
@@ -106,5 +113,5 @@ func sanitizeName(s string) string {
 	if out == "" {
 		return "unknown"
 	}
-	return out
+	return toolkit.FoldName("/", "/"+out)
 }

@@ -34,6 +34,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/plist"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/proplist"
 )
 
 // userRecord is the one record shape; RecordType is account or group. The
@@ -91,22 +93,6 @@ func classify(rel string) string {
 
 // ---- parsers ---------------------------------------------------------------
 
-func load(rd io.Reader) (map[string]any, error) {
-	b, err := io.ReadAll(io.LimitReader(rd, plist.MaxSize+1))
-	if err != nil {
-		return nil, err
-	}
-	v, err := plist.Decode(b)
-	if err != nil {
-		return nil, err
-	}
-	d := plist.Dict(v)
-	if d == nil {
-		return nil, fmt.Errorf("not a dictionary property list")
-	}
-	return d, nil
-}
-
 func keys(d map[string]any) []string {
 	out := make([]string, 0, len(d))
 	for k := range d {
@@ -125,7 +111,7 @@ func intPtr(v any) *int64 {
 
 // parseAccount emits one account row from a users/<name>.plist.
 func parseAccount(rd io.Reader, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}
@@ -156,11 +142,10 @@ func parseAccount(rd io.Reader, w *record.Writer) (int, error) {
 		if !ok {
 			continue
 		}
-		pv, err := plist.Decode(raw)
+		p, err := proplist.Decode(raw)
 		if err != nil {
 			continue
 		}
-		p := plist.Dict(pv)
 		if t, ok := plist.Time(p["creationTime"]); ok {
 			rec.AccountCreated = tstamp.ISO8601(t)
 		}
@@ -182,7 +167,7 @@ func parseAccount(rd io.Reader, w *record.Writer) (int, error) {
 
 // parseGroup emits one group row from a groups/<name>.plist.
 func parseGroup(rd io.Reader, w *record.Writer) (int, error) {
-	d, err := load(rd)
+	d, err := proplist.Read(rd)
 	if err != nil {
 		return 0, err
 	}

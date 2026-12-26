@@ -20,7 +20,6 @@
 package ctl
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"io"
@@ -33,6 +32,8 @@ import (
 	"github.com/Get-Sybers/gopinfo/discover"
 	"github.com/Get-Sybers/gopinfo/record"
 	"github.com/Get-Sybers/gopinfo/tstamp"
+
+	"github.com/Get-Sybers/godaemonhunter/internal/lines"
 )
 
 // ctlRecord is the one record shape; RecordType says which family a row is.
@@ -100,23 +101,18 @@ func scope(rel string) string {
 
 // ---- parsers ---------------------------------------------------------------
 
-func lineScanner(rd io.Reader) *bufio.Scanner {
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	return sc
-}
+// comment tells the lines every family here ignores.
+func comment(line string) bool { return strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") }
 
 // eachLine drives a per-line parser with comment/blank skipping.
-func eachLine(rd io.Reader, w *record.Writer, fn func(lineNo int, line string) *ctlRecord) (int, error) {
-	sc := lineScanner(rd)
-	emitted, lineNo := 0, 0
+func eachLine(sc *lines.Scanner, w *record.Writer, fn func(lineNo int, line string) *ctlRecord) (int, error) {
+	emitted := 0
 	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(strings.TrimRight(sc.Text(), "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		line := sc.Text()
+		if line == "" || comment(line) {
 			continue
 		}
-		rec := fn(lineNo, line)
+		rec := fn(sc.Line(), line)
 		if rec == nil {
 			continue
 		}
@@ -130,7 +126,7 @@ func eachLine(rd io.Reader, w *record.Writer, fn func(lineNo int, line string) *
 
 // parseSysctl: one sysctl_param per `key = value` (or key=value) line.
 func parseSysctl(rd io.Reader, sc string, w *record.Writer) (int, error) {
-	return eachLine(rd, w, func(n int, line string) *ctlRecord {
+	return eachLine(lines.New(rd), w, func(n int, line string) *ctlRecord {
 		// a leading '-' means "ignore errors" — strip it, keep the fact in Raw
 		trimmed := strings.TrimPrefix(line, "-")
 		k, v, ok := strings.Cut(trimmed, "=")
@@ -146,7 +142,7 @@ func parseSysctl(rd io.Reader, sc string, w *record.Writer) (int, error) {
 
 // parseModulesLoad: one module_load per module name line.
 func parseModulesLoad(rd io.Reader, sc string, w *record.Writer) (int, error) {
-	return eachLine(rd, w, func(n int, line string) *ctlRecord {
+	return eachLine(lines.New(rd), w, func(n int, line string) *ctlRecord {
 		rec := &ctlRecord{Line: n, Scope: sc}
 		rec.RecordType = "module_load"
 		f := strings.Fields(line)
@@ -165,9 +161,10 @@ var modprobeDirectives = map[string]bool{
 	"blacklist": true, "softdep": true, "blacklist_module": true,
 }
 
-// parseModprobe: one modprobe_directive per line.
+// parseModprobe: one modprobe_directive per line; a backslash at its end
+// carries one on.
 func parseModprobe(rd io.Reader, sc string, w *record.Writer) (int, error) {
-	return eachLine(rd, w, func(n int, line string) *ctlRecord {
+	return eachLine(lines.Continued(rd, comment), w, func(n int, line string) *ctlRecord {
 		f := strings.Fields(line)
 		rec := &ctlRecord{Line: n, Scope: sc, Raw: line}
 		rec.RecordType = "modprobe_directive"
@@ -184,22 +181,23 @@ func parseModprobe(rd io.Reader, sc string, w *record.Writer) (int, error) {
 	})
 }
 
+// uncommented is line up to its comment, which starts anywhere in a line of the
+// loader's files.
+func uncommented(line string) string {
+	line, _, _ = strings.Cut(line, "#")
+	return strings.TrimSpace(line)
+}
+
 // parseLdPreload: one ld_preload per library entry (whitespace- or
 // colon-separated, per the loader's own rules).
 func parseLdPreload(rd io.Reader, sc string, w *record.Writer) (int, error) {
 	emitted := 0
-	scanner := lineScanner(rd)
-	lineNo := 0
+	scanner := lines.New(rd)
 	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimSpace(strings.TrimRight(scanner.Text(), "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		for _, lib := range strings.FieldsFunc(line, func(r rune) bool {
+		for _, lib := range strings.FieldsFunc(uncommented(scanner.Text()), func(r rune) bool {
 			return r == ' ' || r == '\t' || r == ':'
 		}) {
-			rec := &ctlRecord{Line: lineNo, Scope: sc, Library: lib}
+			rec := &ctlRecord{Line: scanner.Line(), Scope: sc, Library: lib}
 			rec.RecordType = "ld_preload"
 			if err := w.Write(rec); err != nil {
 				return emitted, err
@@ -212,10 +210,11 @@ func parseLdPreload(rd io.Reader, sc string, w *record.Writer) (int, error) {
 
 // parseLdConf: one ld_path per path line; include directives kept.
 func parseLdConf(rd io.Reader, sc string, w *record.Writer) (int, error) {
-	return eachLine(rd, w, func(n int, line string) *ctlRecord {
+	return eachLine(lines.New(rd), w, func(n int, line string) *ctlRecord {
 		rec := &ctlRecord{Line: n, Scope: sc}
 		rec.RecordType = "ld_path"
-		if v, ok := strings.CutPrefix(line, "include "); ok {
+		line = uncommented(line)
+		if v, ok := strings.CutPrefix(line, "include"); ok && v != "" && (v[0] == ' ' || v[0] == '\t') {
 			rec.Include = strings.TrimSpace(v)
 		} else {
 			rec.Path = line

@@ -2,8 +2,11 @@ package fsevents
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -91,6 +94,47 @@ func TestParseDLSTruncated(t *testing.T) {
 	if len(recs) != 0 {
 		t.Fatalf("truncated tail record should be dropped, got %d", len(recs))
 	}
+}
+
+// A log whose gzip file was cut short gives the records in front of the cut.
+func TestParseDLSCutGzip(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(page("2SLD", rec("a/first", 1, 0x01000000, 2, true)))
+	zw.Flush()
+	zw.Write(page("2SLD", rec("a/second", 2, 0x01000000, 3, true)))
+	zw.Close()
+	zr, err := gzip.NewReader(bytes.NewReader(gz.Bytes()[:gz.Len()-12]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := parseDLS(zr, record.NewWriter(io.Discard))
+	if n == 0 || err != nil {
+		t.Fatalf("%d records, %v", n, err)
+	}
+}
+
+// A few hundred kilobytes of gzip can hold a log of any length: it must not be
+// read into memory.
+func TestParseDLSStreams(t *testing.T) {
+	const size = 128 << 20
+	log := io.MultiReader(bytes.NewReader([]byte("2SLD\x00\x00\x00\x00\xff\xff\xff\xff")), io.LimitReader(zeros{}, size))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if n, err := parseDLS(log, record.NewWriter(io.Discard)); n != 0 || err != nil {
+		t.Fatalf("%d records, %v", n, err)
+	}
+	runtime.ReadMemStats(&after)
+	if took := after.TotalAlloc - before.TotalAlloc; took > size/16 {
+		t.Fatalf("%d bytes of memory for a log of %d", took, size)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func TestIsFseventsLog(t *testing.T) {

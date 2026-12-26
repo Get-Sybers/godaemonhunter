@@ -7,13 +7,13 @@ copied `batch.go`.
 
 Parses the classic glibc binary login records:
 
-- **utmp / wtmp / btmp** — 384-byte `struct utmp` entries: wtmp is the login
+- **utmp / wtmp / btmp** — `struct utmp` entries (384 bytes, on 64-bit ARM 400): wtmp is the login
   history, `/var/run/utmp` the live table, btmp the failed logins. Rotations
   (`wtmp.1`, `wtmp-20260901`) and gzip (content-detected, not by name) are
   read transparently. EMPTY (type 0) slots are skipped; every other record
   type is emitted with its native 1–9 vocabulary verbatim — mapping
   6/7→login, 8→logout is byakugan's call, not the parser's.
-- **lastlog** — the sparse per-UID last-login table (292-byte slots, the UID
+- **lastlog** — the sparse per-UID last-login table (292-byte slots, on 64-bit ARM 296, the UID
   is the slot index). Only populated slots emit; uid 0 is a real value.
 
 Records carry the pinfo envelope (`Tool`, `ToolVersion`, `RecordType`,

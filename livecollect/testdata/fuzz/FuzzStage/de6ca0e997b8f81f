@@ -1,0 +1,3 @@
+go test fuzz v1
+string("19290")
+[]byte("0C0")

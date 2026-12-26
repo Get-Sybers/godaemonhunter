@@ -24,7 +24,9 @@ set is lifted to named columns — `Message`, `Priority`, `Identifier`,
 `PID`, `UID`, `GID`, `Comm`, `Exe`, `Cmdline`, `SystemdUnit`, `UserUnit`,
 `Hostname`, `Transport`, `AuditSession` — and everything else rides in a
 `Fields` map (capped at 128 keys; non-UTF-8 values are hex-prefixed, never
-mangled). `(MachineID, BootID, Seqnum)` is the record's identity, carried
+mangled). What entries unfold to is bounded, since they share their values:
+16 MiB for one, 1,024 times the file for all; one that was cut says so in
+`Truncated`. `(MachineID, BootID, Seqnum)` is the record's identity, carried
 never minted; `__REALTIME` microseconds land in `EventTime`.
 
 The journal is the **primary pathway for the typed event families**: on a

@@ -9,7 +9,8 @@ input tree and emits **one record per event**: consecutive records sharing
 an `audit(sec.msec:serial)` id — `SYSCALL` + `EXECVE` + `CWD` + `PATH` +
 `PROCTITLE`, and the `USER_*`/`SERVICE_*` families — are coalesced.
 Hex-encoded values (proctitle, execve args, comm) are decoded; execve argv
-is reassembled in order; the kernel's milliseconds land in `EventTime`.
+is reassembled in order, from the pieces and records the kernel splits a
+long one into; the kernel's milliseconds land in `EventTime`.
 Everything stays native (docs/linux §4.1): record types verbatim in
 `Types`, the syscall number as logged (a rendered `SyscallName` added for
 the x86_64 table), numeric uids verbatim — resolution is enrichment and
